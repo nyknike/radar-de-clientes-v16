@@ -1,0 +1,38 @@
+RADAR DE CLIENTES — V21.13.2
+ORGANIZAÇÃO, ESTABILIDADE E VALIDAÇÃO
+
+BASE
+- Base de trabalho: pacote V21.13.1-REPARADO-RENDER enviado nesta conversa.
+- Preservados os arquivos de aplicação, API, editor, painel, integrações e SQL existentes.
+- Nenhuma variável de ambiente, chave, tabela ou dado persistente foi alterado.
+
+ALTERAÇÕES
+- Atualização da identificação da versão para V21.13.2 na interface, servidor e pacote.
+- Documentação histórica movida para docs/history/; arquivos de execução permanecem na raiz.
+- Mantidas cópias de compatibilidade dos módulos na raiz e os módulos canônicos em lib/.
+- npm run check agora verifica também os módulos de compatibilidade da raiz.
+- README, mapa de estrutura e relatório de validação atualizados.
+
+VALIDAÇÃO LOCAL
+- Verificação de sintaxe JavaScript: aprovada.
+- npm run check: aprovado.
+- npm test: 21 testes aprovados.
+- Integridade do ZIP original: verificada.
+
+LIMITES CONHECIDOS
+- Pedidos usam fila em memória de processo; não há transação distribuída nem idempotência
+  robusta entre múltiplas instâncias.
+- O webhook do Mercado Pago não valida assinatura nem atualiza automaticamente o estado
+  financeiro dos pedidos.
+- /api/domain/connect ainda responde HTTP 501.
+- Reservas dependem da migração SQL/RPC existente.
+- Testes locais não comprovam conectividade real com Supabase, OpenRouter, Cloudflare ou
+  Mercado Pago.
+- npm install excedeu o limite de tempo do ambiente; não foi possível executar teste HTTP
+  de inicialização com Express/Wrangler instalados.
+- Não houve deploy no Render.
+
+CONCLUSÃO
+Versão organizada e aprovada nos testes automatizados disponíveis. Não é correto
+certificá-la como 100% funcional em produção até resolver as pendências e validar
+os serviços reais.
