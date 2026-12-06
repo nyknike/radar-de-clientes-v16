@@ -23,7 +23,7 @@ test("cópias de compatibilidade permanecem sincronizadas com os módulos canôn
 test("pacote e configuração Render possuem comandos de execução", () => {
   const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   const render = fs.readFileSync(new URL("../render.yaml", import.meta.url), "utf8");
-  assert.equal(pkg.version, "21.13.2");
+  assert.equal(pkg.version, "21.13.1");
   assert.equal(pkg.scripts.start, "node server.js");
   assert.match(render, /buildCommand: npm install/);
   assert.match(render, /startCommand: npm start/);

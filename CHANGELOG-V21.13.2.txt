@@ -1,4 +1,4 @@
-RADAR DE CLIENTES — V21.13.2
+RADAR DE CLIENTES — V21.13.1
 ORGANIZAÇÃO, ESTABILIDADE E VALIDAÇÃO
 
 BASE
@@ -7,7 +7,7 @@ BASE
 - Nenhuma variável de ambiente, chave, tabela ou dado persistente foi alterado.
 
 ALTERAÇÕES
-- Atualização da identificação da versão para V21.13.2 na interface, servidor e pacote.
+- Atualização da identificação da versão para V21.13.1 na interface, servidor e pacote.
 - Documentação histórica movida para docs/history/; arquivos de execução permanecem na raiz.
 - Mantidas cópias de compatibilidade dos módulos na raiz e os módulos canônicos em lib/.
 - npm run check agora verifica também os módulos de compatibilidade da raiz.

@@ -1,44 +1,27 @@
-# Estrutura do Radar de Clientes — V21.13.0
+# Estrutura do Radar de Clientes V21.13.1
 
-## Princípio
-A aplicação funcional da V21.12.0 é a base. Novos recursos devem ser adicionados sem reescrever ou remover funcionalidades existentes.
+## Aplicação
+- `server.js`: servidor HTTP, endpoints, persistência e chamadas aos provedores.
+- `index.html`, `app.js`, `style.css`: painel principal, pesquisa, pipeline, criador e editor.
+- `admin.html`, `admin.js`: interface administrativa dos estabelecimentos.
+- `logo.png`: identidade visual.
 
-## Mapa atual
-- `server.js`: servidor Express, API, autenticação/validação de requisições e integração com serviços.
-- `app.js`: interface principal do Radar, criação e edição de projetos.
-- `admin.js` / `admin.html`: painel administrativo.
-- `index.html` / `style.css`: estrutura e estilos da interface.
-- `lib/site-builder.js`: normalização e validação dos dados estruturados gerados por IA.
-- `config/integrations.js`: diagnóstico e teste das integrações.
-- `integrations.js`: cópia de compatibilidade mantida pela versão estável.
-- `supabase-setup.sql`: estrutura SQL existente.
-- `test/`: testes automatizados existentes.
-- `render.yaml`: configuração de serviço Render existente.
+## Módulos
+- `config/integrations.js`: estado e testes de conectividade dos provedores.
+- `lib/site-builder.js`: normalização de conteúdo gerado por IA.
+- `lib/order-utils.js`: normalização de nomes, parsing monetário e validação de pedidos.
+- `integrations.js`, `site-builder.js`, `order-utils.js`: cópias de compatibilidade preservadas.
 
-## Organização proposta para evoluções
-Os módulos abaixo são destinos planejados. Não foram criados como código funcional nesta versão:
-- `lib/orders/`: regras de pedidos, carrinho e validação de itens.
-- `lib/inventory/`: regras de estoque e disponibilidade.
-- `lib/payments/`: fluxo de pagamentos e confirmação por webhook.
-- `lib/publishing/`: publicação e gestão de sites/domínios.
-- `lib/reservations/`: regras de reservas.
-- `routes/`: rotas Express separadas por domínio, somente quando a extração puder ser feita com segurança.
-- `services/`: integrações externas e serviços de aplicação.
-- `docs/`: arquitetura, decisões, plano e histórico.
+Os caminhos canônicos importados pelo `server.js` são `config/integrations.js`,
+`lib/site-builder.js` e `lib/order-utils.js`.
 
-## Regras de dependência
-1. Interface não calcula saldo, preço final, estoque ou estado definitivo de pedidos.
-2. Regras comerciais e validações críticas ficam no servidor.
-3. Segredos permanecem nas variáveis de ambiente do Render; nunca no frontend ou no repositório.
-4. A IA fornece dados estruturados; não executar HTML, CSS ou JavaScript arbitrário gerado pelo modelo.
-5. Operações que alteram dados persistentes precisam de validação no servidor e proteção contra duplicidade/concorrência.
-6. Mudanças no SQL exigem migração documentada e compatível com dados existentes.
-7. Não duplicar a mesma regra em `server.js`, frontend e módulos auxiliares.
+## Persistência e infraestrutura
+- `supabase-setup.sql`: estrutura `radar_state` e objetos de reservas/RPC.
+- `render.yaml`: configuração de referência do serviço Render.
+- `package.json`: dependências e comandos.
+- `test/`: testes automatizados Node.js.
+- `docs/history/`: changelogs, READMEs e notas de versões anteriores.
 
-## Processo de mudança
-- Uma funcionalidade por etapa.
-- Registrar arquivos alterados e comportamento esperado.
-- Criar/atualizar testes junto com a implementação.
-- Executar `npm run check` e `npm test`.
-- Testar integração real em ambiente controlado antes de produção.
-- Não declarar concluído o que não foi testado.
+## Regra de manutenção
+Não mover arquivos de runtime sem atualizar imports, caminhos estáticos, configuração
+do Render e testes estruturais na mesma alteração.

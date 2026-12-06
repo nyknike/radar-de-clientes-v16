@@ -1,4 +1,4 @@
-# Validação e pendências — V21.13.2
+# Validação e pendências — V21.13.1
 
 ## Executado nesta sessão
 - Integridade estrutural do ZIP original: aprovada.
@@ -29,7 +29,7 @@ configuradas em `supabase-setup.sql`.
 Geração de imagens depende do token e permissões Workers AI.
 
 ## Checklist pós-deploy
-- `GET /api/health`: `ok=true`, versão `V21.13.2`, `persistentStorage=true`.
+- `GET /api/health`: `ok=true`, versão `V21.13.1`, `persistentStorage=true`.
 - `GET /api/integrations/status`: conferir somente os indicadores de configuração.
 - Entrar no painel e validar leitura/gravação sem perder dados existentes.
 - Criar, salvar, editar e abrir prévia de um site.
