@@ -1,0 +1,8 @@
+RADAR V21.13.0 — BASE ORGANIZADA
+
+- Baseado diretamente no código da V21.12.0.
+- Metadados atualizados para V21.13.0.
+- Documentação criada para arquitetura, decisões técnicas e evolução futura.
+- Código funcional da aplicação preservado nesta preparação.
+- Recursos novos de pedidos/carrinho/estoque ainda não foram incorporados.
+- Nenhuma alteração de banco, credenciais, integrações ou configuração de deploy.
