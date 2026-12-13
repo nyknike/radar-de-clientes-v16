@@ -234,3 +234,40 @@ body.visual-editor-mode .status{display:none}
 .ai-prompt-card strong{font-size:13px}.ai-prompt-card span{font-size:11px;line-height:1.4;color:#aab5c7}
 .ai-prompt-card.selected{border-color:#8585ff;background:#202746;box-shadow:0 0 0 1px rgba(133,133,255,.22)}
 @media(max-width:620px){.ai-prompt-options{grid-template-columns:1fr}.ai-prompt-card{min-height:0}}
+
+/* V21.14.1 — rolagem do editor corrigida + personalização organizada
+   Causa do bug: no celular as linhas do grid tinham mínimos de 430px (prévia)
+   + 250px (opções) = 680px, mais que a altura útil da tela. O painel de
+   opções estourava a área (overflow:hidden) e a parte de baixo ficava
+   cortada, sem como descer. Agora as linhas são proporcionais com
+   minmax(0,...) e o painel rola de verdade no toque. */
+body.visual-editor-mode #editorDialog .editor-workspace{height:100dvh;max-height:100dvh}
+#editorDialog .editor-workarea{min-height:0}
+#editorDialog #edBody{min-height:0;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;touch-action:pan-y;scrollbar-width:thin;scrollbar-color:#3a465a transparent}
+#editorDialog #edBody::-webkit-scrollbar{width:8px}
+#editorDialog #edBody::-webkit-scrollbar-thumb{background:#3a465a;border-radius:99px}
+#editorDialog .editor-toolrail{min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch}
+#editorDialog .editor-canvas{min-height:0}
+/* Grupos de personalização: cartões claros e espaçados */
+#editorDialog #edBody .editor-group{background:#10141c;border:1px solid #303746;border-radius:14px;padding:16px;margin:0 0 16px;display:grid;gap:12px}
+#editorDialog #edBody .editor-group>h4{margin:0;padding-bottom:10px;border-bottom:1px solid #293241;font-size:12px;letter-spacing:.1em;color:#dbe5f3}
+#editorDialog #edBody .editor-group label{display:grid;gap:7px}
+#editorDialog #edBody .editor-group .admin-grid{gap:12px}
+#editorDialog #edBody .editor-group .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+#editorDialog #edBody .editor-group .row input{flex:1 1 120px;min-width:0}
+#editorDialog #edBody .feature-card{min-height:64px;align-items:center}
+#editorDialog #edBody .feature-card input[type=checkbox]{width:24px;height:24px;flex:0 0 auto;accent-color:#43c59a}
+#editorDialog #edBody details{background:#10141c;border:1px solid #303746;border-radius:14px;padding:14px 16px;margin:0 0 16px}
+#editorDialog #edBody details>summary{cursor:pointer;font-weight:750;color:#dbe5f3;padding:4px 0}
+#editorDialog #edBody .visual-custom-panel{margin:0 0 16px}
+@media(max-width:720px){
+ #editorDialog .editor-workarea{grid-template-rows:minmax(0,40%) minmax(0,60%)}
+ #editorDialog .editor-canvas{min-height:0}
+ #editorDialog .canvas-stage{overflow:hidden}
+ #editorDialog #editorLivePreview{min-height:0;height:100%}
+ #editorDialog #edBody{padding:14px 12px 96px}
+ #editorDialog #edBody input:not([type=checkbox]):not([type=radio]):not([type=color]):not([type=file]),
+ #editorDialog #edBody select,#editorDialog #edBody textarea{font-size:16px;min-height:46px}
+ #editorDialog #edBody button{min-height:44px}
+ #editorDialog .editor-actions{flex-wrap:wrap;height:auto;min-height:58px;padding-top:8px;padding-bottom:8px;row-gap:8px}
+}

@@ -1,4 +1,4 @@
-# Estrutura do Radar de Clientes V21.14.0
+# Estrutura do Radar de Clientes V21.14.1
 
 ## Aplicação
 - `server.js`: servidor HTTP, endpoints, persistência e chamadas aos provedores.

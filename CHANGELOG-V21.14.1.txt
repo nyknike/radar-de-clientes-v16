@@ -1,0 +1,55 @@
+CHANGELOG — V21.14.1 (Agendamento em aba + editor rolável)
+Base: V21.14.0. Correções pedidas após teste no celular (site Campo Verde
+Agro Pet): agendamento pequeno/sem graça e painel de configurações do
+editor sem rolagem no celular.
+
+SITE GERADO (prévia do editor, site publicado e página pública /site/:id)
+- A seção de agendamento/reserva não é mais um formulário pequeno inline:
+  virou um cartão chamativo nas cores do site com botão grande
+  "📅 Agendar atendimento" (ou "🍽️ Fazer reserva"). O mesmo CTA aparece
+  no hero e na navegação (a navegação some no celular, o hero não).
+- O botão abre a SEGUNDA ABA de agendamento dentro do próprio site
+  (tela cheia, sem sair da página): botão "← Voltar ao site", título,
+  formulário grande e organizado com rótulo claro em todos os campos
+  (nome, telefone/WhatsApp, e-mail, serviço, profissional, data, horário,
+  pessoas na reserva, aniversário, restrições, observações, consentimento),
+  inputs com fonte de 16px (sem zoom automático no iPhone), botão de
+  enviar grande nas cores do site, fecha com Voltar ou tecla Esc.
+- Lógica de envio preservada: mesmos nomes de campo, mesmo endpoint
+  POST /api/intake/reservations, mesmas validações; link direto
+  ?agendamento=1 continua funcionando. Na página pública, o CTA leva para
+  essa mesma aba (?agendamento=1) e os formulários dela ganharam os
+  mesmos rótulos/visual. Corrigido de quebra um erro antigo nessa página:
+  o envio de agendamento pelo WhatsApp usava uma variável inexistente
+  (waNum) e quebraria ao enviar; agora usa o WhatsApp do projeto.
+- Site sem agendamento/reserva habilitado: nenhum CTA nem aba aparecem.
+- Formulário de orçamento (oficinas) ganhou o mesmo tamanho confortável.
+- Carrinho/pedidos/reservas: sem alteração de lógica.
+
+EDITOR / PERSONALIZAÇÃO (style.css + agrupamento no app.js)
+- Causa do bug de rolagem: no celular, as linhas do layout do editor
+  tinham alturas mínimas de 430px (prévia) + 250px (opções) = 680px,
+  mais que a altura útil da tela. O painel de opções estourava a área
+  (overflow:hidden) e a parte de baixo ficava cortada, sem como descer.
+- Correção: linhas proporcionais minmax(0,40%)/minmax(0,60%), painel de
+  opções com overflow-y:auto, rolagem por toque (-webkit-overflow-
+  scrolling, touch-action:pan-y, overscroll contido), barra de rolagem
+  visível, respiro no fim da lista e ações do rodapé sem cortar botões.
+  Desktop também ganhou rolagem garantida no painel e na barra lateral.
+- Interface mais limpa e organizada, sem mudar a identidade do Radar e
+  sem remover nenhuma opção: Informações, Funções (listas editáveis) e
+  Galeria do projeto agora são cartões de seção com título e espaçamento;
+  interruptores das funções maiores; campos com altura mínima de toque
+  (46px) e fonte 16px no celular. IDs e handlers inalterados.
+
+VERSÃO
+- package.json/package-lock, VERSION.txt, UI, /api/health: V21.14.1.
+- Testes: 33/33 (27 anteriores + 6 novos em
+  test/booking-tab-editor.test.js). Smoke HTTP local aprovado, inclusive
+  em cópia achatada sem lib//config/.
+
+PARA ATUALIZAR
+1. Subir esta versão no GitHub (nyknike/radar-de-clientes-v16, main) e
+   aguardar o deploy no Render; conferir /api/health = V21.14.1.
+2. Republicar os sites já publicados para eles ganharem a nova aba de
+   agendamento (sites antigos continuam funcionando como estão).
