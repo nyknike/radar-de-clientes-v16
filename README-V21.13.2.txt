@@ -1,33 +1,35 @@
-RADAR DE CLIENTES — V21.13.1
-ORGANIZAÇÃO, ESTABILIDADE E VALIDAÇÃO
+RADAR DE CLIENTES — V21.13.2
+CORREÇÃO DO CARDÁPIO/PEDIDOS E DO DEPLOY
 
-BASE
-Esta versão parte do pacote V21.13.1-REPARADO-RENDER enviado pelo usuário.
-O objetivo é manter as funções existentes, padronizar a organização e reforçar
-as verificações locais sem apagar integrações, dados ou configurações.
+O QUE ESTAVA QUEBRADO NA V21.13.1
+1. O script do carrinho gerado saía com erro de sintaxe por dois motivos:
+   a) ao injetar o siteId, a segunda metade do script deixou de ser
+      String.raw e os escapes (aspas, \n, \D) foram consumidos;
+   b) o HTML gerado tinha um fechamento de script escapado, então o navegador
+      juntava os scripts de reservas e do carrinho em um só.
+   Resultado: o carrinho/pedidos do site do cliente não funcionava.
+2. O preço brasileiro (ex.: 49,90) virava NaN no total do carrinho.
+3. Se o upload ao GitHub achatasse ou perdesse as pastas lib/ e config/, o
+   servidor caía no Render com ERR_MODULE_NOT_FOUND (causa já registrada nos
+   logs de uma tentativa anterior). Agora há fallback para as cópias da raiz.
+4. O servidor usava a pasta de trabalho atual como raiz dos arquivos; se o
+   start rodasse de outra pasta, a página inicial retornava 404. Agora a raiz
+   é a pasta do próprio server.js.
 
-ESTRUTURA
-- server.js: API Express e integração com serviços externos.
-- app.js / index.html / style.css: aplicação principal e editor.
-- admin.js / admin.html: painel administrativo.
-- config/integrations.js: diagnóstico das integrações.
-- lib/site-builder.js: normalização segura de dados de sites gerados por IA.
-- lib/order-utils.js: validação de itens, preços e estoque dos pedidos.
-- integrations.js, site-builder.js e order-utils.js na raiz: cópias de compatibilidade
-  preservadas; os módulos canônicos usados pelo servidor ficam em config/ e lib/.
-- docs/history/: documentação histórica de versões anteriores.
-- test/: testes automatizados locais.
-
-ATUALIZAÇÃO SEGURA
-1. Faça backup do repositório e do banco Supabase.
-2. Preserve todas as variáveis existentes no Render. Não copie segredos para arquivos.
-3. Confira o comando de build e start configurado no serviço Render.
-4. Instale dependências com npm install (ou o gerenciador já configurado no serviço).
-5. Execute npm run check e npm test.
-6. Só então autorize o deploy. Após o deploy, confira /api/health e os fluxos descritos
-   em docs/VALIDACAO-E-PENDENCIAS.md.
+COMO ATUALIZAR (Render)
+1. Faça backup do repositório e do Supabase. Preserve todas as variáveis de
+   ambiente existentes; não copie segredos para arquivos.
+2. Substitua os arquivos do repositório pelo CONTEÚDO da pasta Radar-V21.13.2
+   (os arquivos ficam na raiz do repositório, mantendo as pastas lib/, config/,
+   docs/ e test/). Não envie a pasta Radar-V21.13.2 como subpasta única.
+3. Build: npm install · Start: npm start · Health check: /api/health
+4. Antes do deploy, rode: npm run check && npm test
+5. Depois do deploy, confira /api/health (versão V21.13.2,
+   persistentStorage=true) e faça um pedido de teste num site publicado.
 
 IMPORTANTE
-Os testes locais não comprovam acesso real ao Supabase, OpenRouter, Cloudflare Pages,
-Cloudflare Workers AI ou Mercado Pago. O pacote não foi implantado no Render.
-Não execute SQL nem recrie a tabela radar_state como parte desta atualização.
+- Sites já publicados/exportados antes desta correção continuam com o script
+  antigo: é preciso republicar/regenerar o site para o carrinho funcionar.
+- Os testes locais não comprovam acesso real ao Supabase, OpenRouter,
+  Cloudflare ou Mercado Pago.
+- Não execute SQL nem recrie a tabela radar_state nesta atualização.

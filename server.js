@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import https from "node:https";
+import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 // Compatibilidade de implantação: aceita o módulo organizado em config/ e também
@@ -20,13 +21,28 @@ try {
   }
 }
 const { getIntegrationStatus, testIntegration } = integrationModule;
-import { preserveExplicitPrice } from "./lib/site-builder.js";
-import { validateMenuOrder } from "./lib/order-utils.js";
+// V21.13.2: mesmo fallback das integrações — se o upload ao GitHub achatar/perder
+// as pastas lib/ ou config/, o servidor usa as cópias de compatibilidade da raiz
+// em vez de cair com ERR_MODULE_NOT_FOUND no Render.
+async function importWithRootFallback(canonical, fallback, label) {
+  try {
+    return await import(canonical);
+  } catch (error) {
+    if (error?.code !== "ERR_MODULE_NOT_FOUND") throw error;
+    try {
+      return await import(fallback);
+    } catch {
+      throw new Error(`Módulo ${label} ausente. Esperado ${canonical.slice(2)} ou ${fallback.slice(2)} na raiz.`);
+    }
+  }
+}
+const { preserveExplicitPrice } = await importWithRootFallback("./lib/site-builder.js", "./site-builder.js", "do gerador de sites");
+const { validateMenuOrder } = await importWithRootFallback("./lib/order-utils.js", "./order-utils.js", "de pedidos");
 const execFileAsync = promisify(execFile);
 
 const app = express();
 const PORT = process.env.PORT || 10000;
-const ROOT = process.cwd();
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
 app.use(express.json({limit:"25mb"}));
 // Pedidos são enviados por sites públicos, inclusive páginas estáticas hospedadas fora do domínio do Radar.
 app.use((req,res,next)=>{if(req.path==="/api/intake/orders"){res.setHeader("Access-Control-Allow-Origin","*");res.setHeader("Access-Control-Allow-Methods","POST, OPTIONS");res.setHeader("Access-Control-Allow-Headers","Content-Type");if(req.method==="OPTIONS")return res.sendStatus(204);}next();});
@@ -459,13 +475,13 @@ app.post("/api/ai/generate-image", adminAuth, async (req,res)=>{
 app.get("/api/health", async (_req,res)=>{
   await stateReady;
   if(isProduction && !storage.connected && Date.now()-lastRemoteAttemptAt>20000) await loadRemoteState();
-  res.status(200).json({ok:true,version:"V21.13.1",persistentStorage:storage.connected,storage:{configured:storage.configured,connected:storage.connected,error:storage.connected?null:storage.error,host:storage.host,failureCode:storage.failureCode,failureHint:storage.failureHint,checkedAt:storage.checkedAt},integrations:cfg});
+  res.status(200).json({ok:true,version:"V21.13.2",persistentStorage:storage.connected,storage:{configured:storage.configured,connected:storage.connected,error:storage.connected?null:storage.error,host:storage.host,failureCode:storage.failureCode,failureHint:storage.failureHint,checkedAt:storage.checkedAt},integrations:cfg});
 });
 
 // Status público mostra apenas se variáveis existem; nunca devolve valores secretos.
 app.get("/api/integrations/status", (_req,res)=>{
   res.setHeader("Cache-Control", "no-store");
-  res.json({ok:true,version:"V21.13.1",integrations:getIntegrationStatus()});
+  res.json({ok:true,version:"V21.13.2",integrations:getIntegrationStatus()});
 });
 
 // O servidor é a fonte compartilhada dos dados entre dispositivos.
@@ -571,7 +587,7 @@ app.put("/api/public-sites/:id", adminAuth, async (req,res)=>{
 
 app.get("/api/public-status", async (_req,res)=>{
   if(!await requireStorage(res)) return;
-  res.json({ok:true,version:"V21.13.1",persistentStorage:storage.connected,sales:state.sales.length,platforms:state.platforms.length,publishedSites:state.publishedSites.length});
+  res.json({ok:true,version:"V21.13.2",persistentStorage:storage.connected,sales:state.sales.length,platforms:state.platforms.length,publishedSites:state.publishedSites.length});
 });
 
 app.post("/api/demo/:id/event", async (req,res)=>{
@@ -983,4 +999,4 @@ app.use("/data", (_req,res)=>res.sendStatus(404));
 // IMPORTANTE: as rotas públicas vêm antes dos arquivos estáticos.
 // Assim /site/ID sempre entrega o shell do Radar, que então consulta /api/site/ID.
 app.use(express.static(ROOT));
-app.listen(PORT,()=>console.log(`Radar backend V21.13.1 em http://localhost:${PORT}`));
+app.listen(PORT,()=>console.log(`Radar backend V21.13.2 em http://localhost:${PORT}`));

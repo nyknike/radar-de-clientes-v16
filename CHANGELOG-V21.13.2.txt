@@ -1,38 +1,36 @@
-RADAR DE CLIENTES — V21.13.1
-ORGANIZAÇÃO, ESTABILIDADE E VALIDAÇÃO
+V21.13.2 — CORREÇÃO DO CARDÁPIO/PEDIDOS E DO DEPLOY
+Base: V21.13.1 (os arquivos README/CHANGELOG "V21.13.2" que vinham dentro do
+pacote 13.1 descreviam a própria 13.1; foram substituídos por estes).
 
-BASE
-- Base de trabalho: pacote V21.13.1-REPARADO-RENDER enviado nesta conversa.
-- Preservados os arquivos de aplicação, API, editor, painel, integrações e SQL existentes.
-- Nenhuma variável de ambiente, chave, tabela ou dado persistente foi alterado.
-
-ALTERAÇÕES
-- Atualização da identificação da versão para V21.13.1 na interface, servidor e pacote.
-- Documentação histórica movida para docs/history/; arquivos de execução permanecem na raiz.
-- Mantidas cópias de compatibilidade dos módulos na raiz e os módulos canônicos em lib/.
-- npm run check agora verifica também os módulos de compatibilidade da raiz.
-- README, mapa de estrutura e relatório de validação atualizados.
+CORREÇÕES
+- app.js: segunda metade do script do carrinho voltou a ser String.raw
+  (escapes preservados) e o fechamento do script gerado foi corrigido (não
+  sai mais escapado no HTML); reservas e carrinho voltam a executar.
+- app.js: restaurado o parser de preço brasileiro no carrinho
+  (49,90 não vira mais NaN).
+- server.js: imports de lib/site-builder.js e lib/order-utils.js ganharam
+  fallback para as cópias da raiz, igual ao das integrações; upload achatado
+  não derruba mais o serviço com ERR_MODULE_NOT_FOUND.
+- server.js: raiz dos arquivos estáticos derivada da pasta do server.js,
+  não mais da pasta de trabalho atual.
+- package.json: versão 21.13.2 e engines node >= 20.
+- Novo teste de regressão: gera um site de pizzaria, confere que os dois
+  scripts estão fechados e sintaticamente válidos e que o pedido vai para
+  /api/intake/orders.
+- Identificação de versão atualizada para V21.13.2 (interface, servidor,
+  pacote, docs). Histórico anterior preservado em docs/history/.
 
 VALIDAÇÃO LOCAL
-- Verificação de sintaxe JavaScript: aprovada.
 - npm run check: aprovado.
-- npm test: 21 testes aprovados.
-- Integridade do ZIP original: verificada.
+- npm test: aprovado (inclui o novo teste do site gerado).
+- Smoke test HTTP local: /, /api/health, /api/integrations/status,
+  /admin.html, /app.js, /style.css, /api/public-status, /site/:id e
+  OPTIONS/POST /api/intake/orders respondendo.
 
-LIMITES CONHECIDOS
-- Pedidos usam fila em memória de processo; não há transação distribuída nem idempotência
-  robusta entre múltiplas instâncias.
-- O webhook do Mercado Pago não valida assinatura nem atualiza automaticamente o estado
-  financeiro dos pedidos.
-- /api/domain/connect ainda responde HTTP 501.
-- Reservas dependem da migração SQL/RPC existente.
-- Testes locais não comprovam conectividade real com Supabase, OpenRouter, Cloudflare ou
-  Mercado Pago.
-- npm install excedeu o limite de tempo do ambiente; não foi possível executar teste HTTP
-  de inicialização com Express/Wrangler instalados.
-- Não houve deploy no Render.
-
-CONCLUSÃO
-Versão organizada e aprovada nos testes automatizados disponíveis. Não é correto
-certificá-la como 100% funcional em produção até resolver as pendências e validar
-os serviços reais.
+LIMITES CONHECIDOS (inalterados)
+- Fila de pedidos coordena apenas uma instância; falta transação atômica e
+  idempotência no Supabase para escala.
+- Pedido registrado não confirma pagamento nem aceitação do estabelecimento.
+- Webhook Mercado Pago ainda não valida assinatura.
+- /api/domain/connect retorna 501.
+- Sites publicados antes da correção precisam ser republicados.
