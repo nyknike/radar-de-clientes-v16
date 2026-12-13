@@ -76,4 +76,7 @@ test("site gerado tem scripts fechados e sintaticamente válidos (carrinho/pedid
   // Preço brasileiro "49,90" não pode virar NaN no carrinho.
   assert.match(scripts[1], /function num\(/);
   assert.match(html, /data-price="49,90"/);
+  // V21.14.0: carrinho envia clientRequestId estável por tentativa.
+  assert.match(scripts[1], /clientRequestId/);
+  assert.match(scripts[1], /newRequestId/);
 });

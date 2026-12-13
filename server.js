@@ -21,7 +21,7 @@ try {
   }
 }
 const { getIntegrationStatus, testIntegration } = integrationModule;
-// V21.13.2: mesmo fallback das integrações — se o upload ao GitHub achatar/perder
+// V21.14.0: mesmo fallback das integrações — se o upload ao GitHub achatar/perder
 // as pastas lib/ ou config/, o servidor usa as cópias de compatibilidade da raiz
 // em vez de cair com ERR_MODULE_NOT_FOUND no Render.
 async function importWithRootFallback(canonical, fallback, label) {
@@ -37,7 +37,7 @@ async function importWithRootFallback(canonical, fallback, label) {
   }
 }
 const { preserveExplicitPrice } = await importWithRootFallback("./lib/site-builder.js", "./site-builder.js", "do gerador de sites");
-const { validateMenuOrder } = await importWithRootFallback("./lib/order-utils.js", "./order-utils.js", "de pedidos");
+const { validateMenuOrder, normalizeMenuText } = await importWithRootFallback("./lib/order-utils.js", "./order-utils.js", "de pedidos");
 const execFileAsync = promisify(execFile);
 
 const app = express();
@@ -53,7 +53,7 @@ app.use((req,res,next)=>{ if(req.path==="/"||req.path==="/index.html"||(req.path
 const DATA_DIR = process.env.DATA_DIR || path.join(ROOT, "data");
 const STATE_FILE = path.join(DATA_DIR, "radar-state.json");
 const isProduction = process.env.NODE_ENV === "production";
-let state = { sales: [], platforms: [], events: [], publishedSites: [], reservations: [], orders: [], clientData: {} };
+let state = { sales: [], platforms: [], events: [], publishedSites: [], reservations: [], orders: [], inventoryMovements: [], clientData: {} };
 const storage = { configured: false, connected: false, error: null, checkedAt: null, host: null, failureCode: null, failureHint: null };
 let lastRemoteAttemptAt = 0;
 
@@ -120,6 +120,7 @@ function normalizeState(x={}) {
     publishedSites: Array.isArray(x.publishedSites) ? x.publishedSites : [],
     reservations: Array.isArray(x.reservations) ? x.reservations : [],
     orders: Array.isArray(x.orders) ? x.orders : [],
+    inventoryMovements: Array.isArray(x.inventoryMovements) ? x.inventoryMovements.slice(-2000) : [],
     clientData: x.clientData && typeof x.clientData === "object" && !Array.isArray(x.clientData) ? x.clientData : {}
   };
 }
@@ -191,6 +192,82 @@ async function requireStorage(res){
   }
   return true;
 }
+
+
+// V21.14.0 — Estoque e pedidos avançados.
+// Semântica: ao receber o pedido o estoque é RESERVADO (sai do disponível na
+// hora, para não vender além do estoque); ao aceitar/preparar/concluir, a baixa
+// é CONSOLIDADA no histórico; ao cancelar, o estoque é DEVOLVIDO uma única vez.
+// Todas as mutações de pedido/estoque passam pela mesma fila em processo
+// (serializa validar -> baixar/devolver -> persistir). Limite: 1 instância;
+// com várias instâncias seria preciso transação/lock no banco.
+let orderMutationQueue = Promise.resolve();
+function withOrderMutation(task) {
+  const result = orderMutationQueue.then(task, task);
+  orderMutationQueue = result.then(() => {}, () => {});
+  return result;
+}
+const INVENTORY_MOVEMENT_LIMIT = 2000;
+function recordInventoryMovement({ siteId, itemName, cat = "", type, delta, before = null, after = null, orderId = null, reason = "" }) {
+  const movement = { id: crypto.randomUUID(), siteId: String(siteId || ""), itemName: String(itemName || "").slice(0, 160), cat: String(cat || "").slice(0, 80), type, delta: Number(delta) || 0, before: before === null ? null : Number(before), after: after === null ? null : Number(after), orderId: orderId ? String(orderId) : null, reason: String(reason || "").slice(0, 300), createdAt: new Date().toISOString() };
+  state.inventoryMovements.push(movement);
+  if (state.inventoryMovements.length > INVENTORY_MOVEMENT_LIMIT) state.inventoryMovements = state.inventoryMovements.slice(-INVENTORY_MOVEMENT_LIMIT);
+  return movement;
+}
+// Espelho opcional no Supabase (tabela radar_inventory_movements, ver
+// supabase-v21.14.0.sql). A fonte oficial continua sendo o estado persistido
+// (radar_state); se a migração opcional não foi rodada, desliga o espelho sem
+// quebrar pedidos.
+let inventoryMirrorDisabled = false;
+function mirrorInventoryMovements(movements) {
+  if (!movements?.length || inventoryMirrorDisabled) return;
+  const url = String(process.env.SUPABASE_URL || "").trim(), key = String(process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
+  if (!url || !key) return;
+  const rows = movements.map(m => ({ id: m.id, site_id: m.siteId, item_name: m.itemName, cat: m.cat, movement_type: m.type, delta: m.delta, stock_before: m.before, stock_after: m.after, order_id: m.orderId, reason: m.reason, created_at: m.createdAt }));
+  supabaseFetch(`${url.replace(/\/$/, "")}/rest/v1/radar_inventory_movements?on_conflict=id`, {
+    method: "POST",
+    headers: { apikey: key, Authorization: `Bearer ${key}`, "Content-Type": "application/json", Prefer: "resolution=ignore-duplicates,return=minimal" },
+    body: JSON.stringify(rows)
+  }).then(r => { if (!r.ok) { inventoryMirrorDisabled = true; console.warn(`Espelho de movimentações desativado (Supabase HTTP ${r.status}). Rode supabase-v21.14.0.sql para ativar; o histórico segue salvo no estado.`); } })
+    .catch(() => { inventoryMirrorDisabled = true; });
+}
+function platformForSite(siteId) {
+  return state.publishedSites.find(x => String(x.id) === siteId)?.platform || state.platforms.find(x => String(x.id) === siteId) || null;
+}
+function applyPlatformToState(siteId, platform) {
+  const updatedAt = platform.updatedAt || new Date().toISOString();
+  const pi = state.platforms.findIndex(x => String(x.id) === siteId);
+  if (pi >= 0) state.platforms[pi] = platform;
+  const si = state.publishedSites.findIndex(x => String(x.id) === siteId);
+  if (si >= 0) state.publishedSites[si] = { ...state.publishedSites[si], platform, updatedAt };
+}
+function stockForSite(siteId) {
+  const platform = platformForSite(siteId);
+  return (Array.isArray(platform?.items) ? platform.items : []).filter(x => x?.trackStock)
+    .map(x => ({ name: String(x.name || ""), cat: String(x.cat || ""), stock: Math.max(0, Number(x.stock) || 0), active: x.active !== false }));
+}
+function movementsForSite(siteId, limit = 200) {
+  return state.inventoryMovements.filter(x => String(x.siteId) === siteId).slice(-Math.max(1, Math.min(500, limit))).reverse();
+}
+// Ajuste manual: quando o painel salva um site com estoque diferente do que
+// estava no servidor, registra a diferença no histórico.
+function detectStockAdjustments(previousPlatforms, nextPlatforms, reason) {
+  const movements = [];
+  for (const next of (Array.isArray(nextPlatforms) ? nextPlatforms : [])) {
+    const previous = (Array.isArray(previousPlatforms) ? previousPlatforms : []).find(x => String(x.id) === String(next?.id));
+    if (!previous) continue;
+    for (const item of (Array.isArray(next.items) ? next.items : [])) {
+      if (!item?.trackStock) continue;
+      const before = (Array.isArray(previous.items) ? previous.items : []).find(x => normalizeMenuText(x?.name) === normalizeMenuText(item.name) && normalizeMenuText(x?.cat) === normalizeMenuText(item.cat));
+      if (!before) continue;
+      const beforeStock = Math.max(0, Number(before.stock) || 0), afterStock = Math.max(0, Number(item.stock) || 0);
+      if (beforeStock !== afterStock) movements.push(recordInventoryMovement({ siteId: String(next.id), itemName: item.name, cat: item.cat, type: "adjustment", delta: afterStock - beforeStock, before: beforeStock, after: afterStock, reason }));
+    }
+  }
+  return movements;
+}
+function snapshotState() { return JSON.stringify(state); }
+function restoreState(snapshot) { state = normalizeState(JSON.parse(snapshot)); }
 
 const integrationStatus = getIntegrationStatus();
 const cfg = {
@@ -475,13 +552,13 @@ app.post("/api/ai/generate-image", adminAuth, async (req,res)=>{
 app.get("/api/health", async (_req,res)=>{
   await stateReady;
   if(isProduction && !storage.connected && Date.now()-lastRemoteAttemptAt>20000) await loadRemoteState();
-  res.status(200).json({ok:true,version:"V21.13.2",persistentStorage:storage.connected,storage:{configured:storage.configured,connected:storage.connected,error:storage.connected?null:storage.error,host:storage.host,failureCode:storage.failureCode,failureHint:storage.failureHint,checkedAt:storage.checkedAt},integrations:cfg});
+  res.status(200).json({ok:true,version:"V21.14.0",persistentStorage:storage.connected,storage:{configured:storage.configured,connected:storage.connected,error:storage.connected?null:storage.error,host:storage.host,failureCode:storage.failureCode,failureHint:storage.failureHint,checkedAt:storage.checkedAt},integrations:cfg});
 });
 
 // Status público mostra apenas se variáveis existem; nunca devolve valores secretos.
 app.get("/api/integrations/status", (_req,res)=>{
   res.setHeader("Cache-Control", "no-store");
-  res.json({ok:true,version:"V21.13.2",integrations:getIntegrationStatus()});
+  res.json({ok:true,version:"V21.14.0",integrations:getIntegrationStatus()});
 });
 
 // O servidor é a fonte compartilhada dos dados entre dispositivos.
@@ -489,16 +566,23 @@ app.get("/api/state", adminAuth, async (_req,res)=>{if(!await requireStorage(res
 app.put("/api/state", adminAuth, async (req,res)=>{
   if(!await requireStorage(res)) return;
   const body=req.body||{};
-  if(body.sales!==undefined){ if(!Array.isArray(body.sales)) return res.status(400).json({ok:false,error:"sales precisa ser uma lista."}); state.sales=body.sales; }
-  if(body.platforms!==undefined){ if(!Array.isArray(body.platforms)) return res.status(400).json({ok:false,error:"platforms precisa ser uma lista."}); state.platforms=body.platforms; }
+  if(body.sales!==undefined&&!Array.isArray(body.sales)) return res.status(400).json({ok:false,error:"sales precisa ser uma lista."});
+  if(body.platforms!==undefined&&!Array.isArray(body.platforms)) return res.status(400).json({ok:false,error:"platforms precisa ser uma lista."});
   if(body.clientData!==undefined){
     if(!body.clientData || typeof body.clientData !== "object" || Array.isArray(body.clientData)) return res.status(400).json({ok:false,error:"clientData precisa ser um objeto."});
     const bytes=Buffer.byteLength(JSON.stringify(body.clientData),"utf8");
     if(bytes>12*1024*1024) return res.status(413).json({ok:false,error:"Os dados auxiliares ultrapassam 12 MB. Reduza arquivos/imagens armazenados no navegador."});
-    state.clientData={...(state.clientData||{}),...body.clientData};
   }
-  if(!await persistState()) return res.status(500).json({ok:false,error:"Não foi possível persistir os dados no servidor. Confira a configuração do banco ou disco."});
-  res.json({ok:true,savedAt:new Date().toISOString()});
+  await withOrderMutation(async ()=>{
+    const previousSnapshot=snapshotState(), previousPlatforms=JSON.parse(JSON.stringify(state.platforms));
+    if(body.sales!==undefined) state.sales=body.sales;
+    if(body.platforms!==undefined) state.platforms=body.platforms;
+    if(body.clientData!==undefined) state.clientData={...(state.clientData||{}),...body.clientData};
+    const movements=body.platforms!==undefined?detectStockAdjustments(previousPlatforms,state.platforms,"Ajuste manual de estoque salvo pelo painel"):[];
+    if(!await persistState()){restoreState(previousSnapshot);return res.status(500).json({ok:false,error:"Não foi possível persistir os dados no servidor. Confira a configuração do banco ou disco."});}
+    mirrorInventoryMovements(movements);
+    res.json({ok:true,savedAt:new Date().toISOString()});
+  });
 });
 app.get("/api/demo/:id", adminAuth, async (req,res)=>{
   if(!await requireStorage(res)) return;
@@ -545,49 +629,56 @@ app.post("/api/demo/register", adminAuth, async (req,res)=>{
   if(!/^\s*<!doctype html/i.test(html)||Buffer.byteLength(html,"utf8")>4*1024*1024){
     return res.status(413).json({ok:false,error:"A versão HTML da demonstração está vazia ou ultrapassa 4 MB."});
   }
-  const previous={sales:state.sales,platforms:state.platforms,publishedSites:state.publishedSites};
-  const savedAt=new Date().toISOString();
-  const cleanSale={...sale,platformId:id,businessId:id,updatedAt:savedAt};
-  const cleanPlatform={...platform,updatedAt:platform.updatedAt||savedAt};
-  const sales=[...state.sales];
-  const saleIndex=sales.findIndex(x=>String(x.id)===String(cleanSale.id));
-  if(saleIndex<0)sales.push(cleanSale);else sales[saleIndex]={...sales[saleIndex],...cleanSale};
-  const platforms=[...state.platforms];
-  const platformIndex=platforms.findIndex(x=>String(x.id)===id);
-  if(platformIndex<0)platforms.push(cleanPlatform);else platforms[platformIndex]=cleanPlatform;
-  const publishedSites=[...state.publishedSites];
-  const publicIndex=publishedSites.findIndex(x=>String(x.id)===id);
-  const publicRecord={...(publicIndex>=0?publishedSites[publicIndex]:{}),id,platform:cleanPlatform,html,updatedAt:savedAt};
-  if(publicIndex<0)publishedSites.push(publicRecord);else publishedSites[publicIndex]=publicRecord;
-  state.sales=sales;state.platforms=platforms;state.publishedSites=publishedSites;
-  if(!await persistState()){
-    state.sales=previous.sales;state.platforms=previous.platforms;state.publishedSites=previous.publishedSites;
-    return res.status(500).json({ok:false,error:"O banco não confirmou a gravação da demonstração. Verifique a conexão persistente e tente novamente.",storage:{connected:storage.connected,detail:storage.error}});
-  }
-  res.setHeader("Cache-Control","no-store");
-  res.json({ok:true,id,url:`/site/${encodeURIComponent(id)}`,savedAt,verified:{sale:true,platform:true,publicHtml:true}});
+  await withOrderMutation(async ()=>{
+    const previousSnapshot=snapshotState(), previousPlatforms=JSON.parse(JSON.stringify(state.platforms));
+    const savedAt=new Date().toISOString();
+    const cleanSale={...sale,platformId:id,businessId:id,updatedAt:savedAt};
+    const cleanPlatform={...platform,updatedAt:platform.updatedAt||savedAt};
+    const sales=[...state.sales];
+    const saleIndex=sales.findIndex(x=>String(x.id)===String(cleanSale.id));
+    if(saleIndex<0)sales.push(cleanSale);else sales[saleIndex]={...sales[saleIndex],...cleanSale};
+    const platforms=[...state.platforms];
+    const platformIndex=platforms.findIndex(x=>String(x.id)===id);
+    if(platformIndex<0)platforms.push(cleanPlatform);else platforms[platformIndex]=cleanPlatform;
+    const publishedSites=[...state.publishedSites];
+    const publicIndex=publishedSites.findIndex(x=>String(x.id)===id);
+    const publicRecord={...(publicIndex>=0?publishedSites[publicIndex]:{}),id,platform:cleanPlatform,html,updatedAt:savedAt};
+    if(publicIndex<0)publishedSites.push(publicRecord);else publishedSites[publicIndex]=publicRecord;
+    state.sales=sales;state.platforms=platforms;state.publishedSites=publishedSites;
+    const movements=detectStockAdjustments(previousPlatforms,platforms,"Ajuste manual de estoque ao salvar/publicar o site");
+    if(!await persistState()){
+      restoreState(previousSnapshot);
+      return res.status(500).json({ok:false,error:"O banco não confirmou a gravação da demonstração. Verifique a conexão persistente e tente novamente.",storage:{connected:storage.connected,detail:storage.error}});
+    }
+    mirrorInventoryMovements(movements);
+    res.setHeader("Cache-Control","no-store");
+    res.json({ok:true,id,url:`/site/${encodeURIComponent(id)}`,savedAt,verified:{sale:true,platform:true,publicHtml:true}});
+  });
 });
-
 app.put("/api/public-sites/:id", adminAuth, async (req,res)=>{
   if(!await requireStorage(res)) return;
   const id=String(req.params.id||"").trim(), platform=req.body?.platform;
   const html=typeof req.body?.html==="string"?req.body.html:null;
   if(!id||id.length>120||!platform||String(platform.id)!==id) return res.status(400).json({ok:false,error:"Dados do site público inválidos."});
   if(html && (!/^\s*<!doctype html/i.test(html) || html.length>4*1024*1024)) return res.status(413).json({ok:false,error:"O HTML do site precisa ser completo e ter até 4 MB. Reduza imagens muito grandes e tente novamente."});
-  const previous=state.publishedSites.find(x=>String(x.id)===id);
-  const item={...(previous||{}),id,platform,updatedAt:new Date().toISOString()};
-  if(html) item.html=html;
-  const i=state.publishedSites.findIndex(x=>String(x.id)===id);
-  if(i<0) state.publishedSites.push(item); else state.publishedSites[i]=item;
-  const pi=state.platforms.findIndex(x=>String(x.id)===id);
-  if(pi<0) state.platforms.push(platform); else state.platforms[pi]=platform;
-  if(!await persistState()) return res.status(500).json({ok:false,error:"Não foi possível salvar o site público no servidor."});
-  res.json({ok:true,id,updatedAt:item.updatedAt,htmlStored:!!item.html});
+  await withOrderMutation(async ()=>{
+    const previousSnapshot=snapshotState(), previousPlatforms=JSON.parse(JSON.stringify(state.platforms));
+    const previous=state.publishedSites.find(x=>String(x.id)===id);
+    const item={...(previous||{}),id,platform,updatedAt:new Date().toISOString()};
+    if(html) item.html=html;
+    const i=state.publishedSites.findIndex(x=>String(x.id)===id);
+    if(i<0) state.publishedSites.push(item); else state.publishedSites[i]=item;
+    const pi=state.platforms.findIndex(x=>String(x.id)===id);
+    if(pi<0) state.platforms.push(platform); else state.platforms[pi]=platform;
+    const movements=detectStockAdjustments(previousPlatforms,state.platforms,"Ajuste manual de estoque ao salvar/publicar o site");
+    if(!await persistState()){restoreState(previousSnapshot);return res.status(500).json({ok:false,error:"Não foi possível salvar o site público no servidor."});}
+    mirrorInventoryMovements(movements);
+    res.json({ok:true,id,updatedAt:item.updatedAt,htmlStored:!!item.html});
+  });
 });
-
 app.get("/api/public-status", async (_req,res)=>{
   if(!await requireStorage(res)) return;
-  res.json({ok:true,version:"V21.13.2",persistentStorage:storage.connected,sales:state.sales.length,platforms:state.platforms.length,publishedSites:state.publishedSites.length});
+  res.json({ok:true,version:"V21.14.0",persistentStorage:storage.connected,sales:state.sales.length,platforms:state.platforms.length,publishedSites:state.publishedSites.length});
 });
 
 app.post("/api/demo/:id/event", async (req,res)=>{
@@ -643,7 +734,6 @@ app.delete("/api/admin/session",(req,res)=>{res.setHeader("Set-Cookie",`${ADMIN_
 // V20.10.0: entrada de reservas/pedidos e endpoints privados para o painel do estabelecimento.
 // Defina ADMIN_PANEL_SECRET no Render. Não use o mesmo segredo em código público.
 const intakeLimits = new Map();
-let orderMutationQueue = Promise.resolve();
 function limitIntake(req,res,next){
   const key=String(req.ip||req.socket?.remoteAddress||"unknown");
   const now=Date.now(), old=intakeLimits.get(key)||[];
@@ -707,8 +797,7 @@ app.post("/api/intake/orders", limitIntake, async (req,res)=>{
   if(!await requireStorage(res)) return;
   const b=req.body||{}, siteId=cleanText(b.siteId,120), name=cleanText(b.name,120), contact=cleanText(b.contact,120);
   if(!siteId||!name||!contact||!Array.isArray(b.items)||!b.items.length||b.items.length>80) return res.status(400).json({ok:false,error:"Dados do pedido incompletos."});
-  const site=state.publishedSites.find(x=>String(x.id)===siteId);
-  const platform=site?.platform||state.platforms.find(x=>String(x.id)===siteId);
+  const platform=platformForSite(siteId);
   if(!platform) return res.status(404).json({ok:false,error:"Estabelecimento não encontrado."});
   const fulfillment=cleanText(b.fulfillment,40)||"Retirada no local";
   if(!["Entrega","Retirada no local"].includes(fulfillment)) return res.status(400).json({ok:false,error:"Modalidade de recebimento inválida."});
@@ -716,23 +805,40 @@ app.post("/api/intake/orders", limitIntake, async (req,res)=>{
   if(fulfillment==="Entrega"&&!address) return res.status(400).json({ok:false,error:"Informe o endereço para entrega ou escolha retirada no local."});
   const requested=b.items.slice(0,80).map(x=>({name:cleanText(x?.name,160),cat:cleanText(x?.cat,80),quantity:Math.max(1,Math.min(99,Math.floor(Number(x?.quantity)||1))),options:cleanText(x?.options,500)}));
   if(requested.some(x=>!x.name)) return res.status(400).json({ok:false,error:"Um dos itens do pedido não possui nome válido."});
-  const previousQueue=orderMutationQueue;let releaseQueue;orderMutationQueue=new Promise(resolve=>{releaseQueue=resolve;});await previousQueue;
-  try{
-    const currentPlatform=state.publishedSites.find(x=>String(x.id)===siteId)?.platform||state.platforms.find(x=>String(x.id)===siteId)||platform;
+  // V21.14.0: idempotência. O carrinho novo envia um clientRequestId estável
+  // por tentativa (clique duplo/retry reusa o mesmo). Sites antigos, sem o
+  // campo, continuam aceitos normalmente (sem dedupe, para não bloquear um
+  // pedido legítimo repetido).
+  const rawRequestId=cleanText(b.clientRequestId,128);
+  const clientRequestId=/^[A-Za-z0-9_-]{8,128}$/.test(rawRequestId)?rawRequestId:null;
+  await withOrderMutation(async ()=>{
+    if(clientRequestId){
+      const duplicate=state.orders.find(x=>String(x.siteId)===siteId&&x.clientRequestId===clientRequestId);
+      if(duplicate) return res.status(200).json({ok:true,id:duplicate.id,status:duplicate.status,total:duplicate.total,items:duplicate.items,fulfillment:duplicate.fulfillment,duplicate:true});
+    }
+    const currentPlatform=platformForSite(siteId)||platform;
     const menu=Array.isArray(currentPlatform.items)?currentPlatform.items:[];
     const validation=validateMenuOrder(menu,requested);
     if(!validation.ok)return res.status(409).json({ok:false,error:validation.error});
     const validated=validation.items;
-    const previousState=JSON.stringify({platforms:state.platforms,publishedSites:state.publishedSites,orders:state.orders});
-    for(const line of validated)if(line.source.trackStock)line.source.stock=Math.max(0,Number(line.source.stock||0)-line.record.quantity);
+    const previousSnapshot=snapshotState();
+    const orderId=crypto.randomUUID(), movements=[];
+    for(const line of validated){
+      if(!line.source.trackStock) continue;
+      const before=Math.max(0,Number(line.source.stock||0)), after=before-line.record.quantity;
+      line.source.stock=after;
+      movements.push(recordInventoryMovement({siteId,itemName:line.record.name,cat:line.record.cat,type:"reserve",delta:-line.record.quantity,before,after,orderId,reason:"Reserva de estoque ao receber o pedido"}));
+    }
     const updatedPlatform={...currentPlatform,items:menu,updatedAt:new Date().toISOString()};
-    const platformIndex=state.platforms.findIndex(x=>String(x.id)===siteId);if(platformIndex>=0)state.platforms[platformIndex]=updatedPlatform;
-    const publishedIndex=state.publishedSites.findIndex(x=>String(x.id)===siteId);if(publishedIndex>=0)state.publishedSites[publishedIndex]={...state.publishedSites[publishedIndex],platform:updatedPlatform,updatedAt:updatedPlatform.updatedAt};
+    applyPlatformToState(siteId,updatedPlatform);
     const items=validated.map(x=>x.record),total=items.reduce((sum,x)=>sum+x.quantity*x.unitPrice,0);
-    const item={id:crypto.randomUUID(),siteId,name,contact,items,total:Math.round(total*100)/100,fulfillment,address,notes:cleanText(b.notes,1000),status:"received",createdAt:new Date().toISOString()};state.orders.push(item);
-    if(!await persistState()){const old=JSON.parse(previousState);state.platforms=old.platforms;state.publishedSites=old.publishedSites;state.orders=old.orders;return res.status(500).json({ok:false,error:"Não foi possível salvar o pedido e atualizar o estoque. Nenhuma confirmação foi emitida."});}
-    res.status(201).json({ok:true,id:item.id,status:item.status,total:item.total,items:item.items,fulfillment:item.fulfillment});
-  }finally{releaseQueue();}
+    const hasTrackedStock=validated.some(x=>x.source.trackStock);
+    const item={id:orderId,siteId,name,contact,items,total:Math.round(total*100)/100,fulfillment,address,notes:cleanText(b.notes,1000),status:"received",createdAt:new Date().toISOString(),...(clientRequestId?{clientRequestId}:{}),stockState:hasTrackedStock?"reserved":"none",...(hasTrackedStock?{stockReservedAt:new Date().toISOString()}:{})};
+    state.orders.push(item);
+    if(!await persistState()){restoreState(previousSnapshot);return res.status(500).json({ok:false,error:"Não foi possível salvar o pedido e atualizar o estoque. Nenhuma confirmação foi emitida."});}
+    mirrorInventoryMovements(movements);
+    res.status(201).json({ok:true,id:item.id,status:item.status,total:item.total,items:item.items,fulfillment:item.fulfillment,duplicate:false});
+  });
 });
 // V20.10.0 FASE 2: configuração administrativa de horários e mesas.
 async function supabaseAdminRequest(path, method="GET", body=null){
@@ -838,11 +944,25 @@ app.get("/api/admin/inbox", adminAuth, async (req,res)=>{
   if(!await requireStorage(res)) return;
   const siteId=cleanText(req.query.siteId,120);
   if(!siteId) return res.status(400).json({ok:false,error:"Informe o siteId para limitar os dados a um estabelecimento."});
+  let reservations=[], reservationsWarning=null;
   try{
     const rows=await supabaseAdminRequest(`radar_reservations?site_id=eq.${encodeURIComponent(siteId)}&select=id,site_id,customer_name,contact,email,slot_date,slot_time,people,mode,table_id,notes,dietary_restrictions,status,created_at&order=created_at.desc`);
-    const reservations=rows.map(x=>({id:x.id,siteId:x.site_id,name:x.customer_name,contact:x.contact,email:x.email,date:x.slot_date,time:String(x.slot_time).slice(0,5),people:x.people,mode:x.mode,tableId:x.table_id,notes:x.notes,dietaryRestrictions:x.dietary_restrictions,status:x.status,createdAt:x.created_at}));
-    res.json({ok:true,reservations,orders:state.orders.filter(x=>x.siteId===siteId)});
-  }catch(e){res.status(503).json({ok:false,error:'Não foi possível carregar as reservas do banco: '+e.message});}
+    reservations=rows.map(x=>({id:x.id,siteId:x.site_id,name:x.customer_name,contact:x.contact,email:x.email,date:x.slot_date,time:String(x.slot_time).slice(0,5),people:x.people,mode:x.mode,tableId:x.table_id,notes:x.notes,dietaryRestrictions:x.dietary_restrictions,status:x.status,createdAt:x.created_at}));
+  }catch(e){
+    // V21.14.0: sem Supabase de reservas, o painel ainda mostra pedidos,
+    // estoque e histórico (antes a caixa inteira caía com 503).
+    reservationsWarning='Reservas do banco indisponíveis: '+e.message;
+    reservations=state.reservations.filter(x=>String(x.siteId)===siteId);
+  }
+  res.json({ok:true,reservations,reservationsWarning,orders:state.orders.filter(x=>x.siteId===siteId),inventoryMovements:movementsForSite(siteId,200),stock:stockForSite(siteId)});
+});
+app.get("/api/admin/inventory-movements", adminAuth, async (req,res)=>{
+  if(!await requireStorage(res)) return;
+  const siteId=cleanText(req.query.siteId,120);
+  if(!siteId) return res.status(400).json({ok:false,error:"Informe o siteId para limitar os dados a um estabelecimento."});
+  const limit=Math.max(1,Math.min(500,Number(req.query.limit)||200));
+  res.setHeader("Cache-Control","no-store");
+  res.json({ok:true,siteId,inventoryMovements:movementsForSite(siteId,limit),stock:stockForSite(siteId)});
 });
 app.patch("/api/admin/reservations/:id", adminAuth, async (req,res)=>{
   const siteId=cleanText(req.body?.siteId,120), status=String(req.body?.status||"");
@@ -858,15 +978,60 @@ app.patch("/api/admin/reservations/:id", adminAuth, async (req,res)=>{
 });
 app.patch("/api/admin/orders/:id", adminAuth, async (req,res)=>{
   if(!await requireStorage(res)) return;
-  const item=state.orders.find(x=>x.id===String(req.params.id));
-  if(!item) return res.status(404).json({ok:false,error:"Pedido não encontrado."});
   const siteId=cleanText(req.body?.siteId,120);
-  if(!siteId||item.siteId!==siteId) return res.status(403).json({ok:false,error:"Este pedido não pertence ao estabelecimento selecionado."});
   const status=String(req.body?.status||"");
   if(!["received","accepted","preparing","ready","completed","cancelled"].includes(status)) return res.status(400).json({ok:false,error:"Estado inválido."});
-  item.status=status; item.updatedAt=new Date().toISOString();
-  if(!await persistState()) return res.status(500).json({ok:false,error:"Não foi possível salvar a alteração."});
-  res.json({ok:true,order:item});
+  await withOrderMutation(async ()=>{
+    const item=state.orders.find(x=>x.id===String(req.params.id));
+    if(!item) return res.status(404).json({ok:false,error:"Pedido não encontrado."});
+    if(!siteId||item.siteId!==siteId) return res.status(403).json({ok:false,error:"Este pedido não pertence ao estabelecimento selecionado."});
+    const previousStatus=item.status||"received";
+    // Pedido cancelado já devolveu o estoque; reabrir sem baixar de novo
+    // venderia além do estoque. Para atender de novo, o cliente faz novo pedido.
+    if(previousStatus==="cancelled"&&status!=="cancelled") return res.status(409).json({ok:false,error:"Pedido cancelado não pode ser reaberto, porque o estoque já foi devolvido. Peça um novo pedido ao cliente."});
+    const previousSnapshot=snapshotState(), movements=[];
+    const platform=platformForSite(siteId);
+    const menu=Array.isArray(platform?.items)?platform.items:[];
+    const trackedLines=(Array.isArray(item.items)?item.items:[]).filter(line=>{
+      if(line.trackStock===true) return true;
+      if(line.trackStock===false) return false;
+      const found=menu.find(x=>normalizeMenuText(x?.name)===normalizeMenuText(line.name)&&normalizeMenuText(x?.cat)===normalizeMenuText(line.cat));
+      return Boolean(found?.trackStock);
+    });
+    if(status==="cancelled"&&previousStatus!=="cancelled"&&!item.stockReturnedAt){
+      // Devolução única (idempotente): cancelar de novo não devolve de novo.
+      // Vale também para pedido concluído (devolução), desde que o admin
+      // cancele de propósito no painel.
+      for(const line of trackedLines){
+        const quantity=Math.max(1,Math.floor(Number(line.quantity)||1));
+        const found=menu.find(x=>normalizeMenuText(x?.name)===normalizeMenuText(line.name)&&normalizeMenuText(x?.cat)===normalizeMenuText(line.cat));
+        if(found?.trackStock){
+          const before=Math.max(0,Number(found.stock||0)), after=before+quantity;
+          found.stock=after;
+          movements.push(recordInventoryMovement({siteId,itemName:line.name,cat:line.cat,type:"return",delta:quantity,before,after,orderId:item.id,reason:previousStatus==="completed"?"Devolução de estoque após cancelamento de pedido concluído":"Devolução de estoque após cancelamento do pedido"}));
+        }else{
+          movements.push(recordInventoryMovement({siteId,itemName:line.name,cat:line.cat,type:"return",delta:quantity,before:null,after:null,orderId:item.id,reason:"Cancelamento: item não encontrado no cardápio atual, estoque não reaplicado"}));
+        }
+      }
+      if(trackedLines.length){item.stockState="returned";item.stockReturnedAt=new Date().toISOString();}
+    }
+    if(["accepted","preparing","ready","completed"].includes(status)&&!item.stockConfirmedAt){
+      // Baixa consolidada na confirmação (a reserva já tinha saído do
+      // disponível ao receber; aqui só registra a consolidação, delta 0).
+      for(const line of trackedLines){
+        const quantity=Math.max(1,Math.floor(Number(line.quantity)||1));
+        const found=menu.find(x=>normalizeMenuText(x?.name)===normalizeMenuText(line.name)&&normalizeMenuText(x?.cat)===normalizeMenuText(line.cat));
+        const current=found?.trackStock?Math.max(0,Number(found.stock||0)):null;
+        movements.push(recordInventoryMovement({siteId,itemName:line.name,cat:line.cat,type:"confirm",delta:0,before:current,after:current,orderId:item.id,reason:`Baixa de estoque consolidada na confirmação do pedido (${quantity} un.)`}));
+      }
+      if(trackedLines.length){item.stockState="confirmed";item.stockConfirmedAt=new Date().toISOString();}
+    }
+    if(platform&&movements.some(m=>m.type==="return"&&m.after!==null)) applyPlatformToState(siteId,{...platform,items:menu,updatedAt:new Date().toISOString()});
+    item.status=status; item.updatedAt=new Date().toISOString();
+    if(!await persistState()){restoreState(previousSnapshot);return res.status(500).json({ok:false,error:"Não foi possível salvar a alteração. Nenhuma mudança foi aplicada."});}
+    mirrorInventoryMovements(movements);
+    res.json({ok:true,order:item});
+  });
 });
 
 app.post("/api/payment/create", async (req,res)=>{
@@ -999,4 +1164,4 @@ app.use("/data", (_req,res)=>res.sendStatus(404));
 // IMPORTANTE: as rotas públicas vêm antes dos arquivos estáticos.
 // Assim /site/ID sempre entrega o shell do Radar, que então consulta /api/site/ID.
 app.use(express.static(ROOT));
-app.listen(PORT,()=>console.log(`Radar backend V21.13.2 em http://localhost:${PORT}`));
+app.listen(PORT,()=>console.log(`Radar backend V21.14.0 em http://localhost:${PORT}`));

@@ -91,3 +91,26 @@ begin
 end; $$;
 revoke all on function public.radar_create_reservation(text,text,text,text,date,time,integer,text,text,text,text) from public, anon, authenticated;
 grant execute on function public.radar_create_reservation(text,text,text,text,date,time,integer,text,text,text,text) to service_role;
+
+-- V21.14.0 (opcional): tabela-espelho de movimentações de estoque.
+-- Mesmo conteúdo de supabase-v21.14.0.sql; o Radar funciona sem ela.
+
+create table if not exists public.radar_inventory_movements (
+  id uuid primary key,
+  site_id text not null,
+  item_name text not null default '',
+  cat text not null default '',
+  movement_type text not null check (movement_type in ('reserve','confirm','return','adjustment')),
+  delta integer not null default 0,
+  stock_before integer,
+  stock_after integer,
+  order_id text,
+  reason text not null default '',
+  created_at timestamptz not null default now()
+);
+create index if not exists radar_inventory_movements_site_created_idx
+  on public.radar_inventory_movements(site_id, created_at desc);
+
+alter table public.radar_inventory_movements enable row level security;
+revoke all on table public.radar_inventory_movements from anon, authenticated;
+grant all on table public.radar_inventory_movements to service_role;

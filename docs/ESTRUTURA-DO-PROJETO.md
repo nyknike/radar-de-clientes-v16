@@ -1,4 +1,4 @@
-# Estrutura do Radar de Clientes V21.13.2
+# Estrutura do Radar de Clientes V21.14.0
 
 ## Aplicação
 - `server.js`: servidor HTTP, endpoints, persistência e chamadas aos provedores.
@@ -17,6 +17,7 @@ Os caminhos canônicos importados pelo `server.js` são `config/integrations.js`
 
 ## Persistência e infraestrutura
 - `supabase-setup.sql`: estrutura `radar_state` e objetos de reservas/RPC.
+- `supabase-v21.14.0.sql`: migração opcional da tabela-espelho de movimentações de estoque.
 - `render.yaml`: configuração de referência do serviço Render.
 - `package.json`: dependências e comandos.
 - `test/`: testes automatizados Node.js.

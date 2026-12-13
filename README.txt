@@ -1,9 +1,9 @@
-RADAR DE CLIENTES — V21.13.2
+RADAR DE CLIENTES — V21.14.0
 
-Versão oficial: correção da V21.13.1 (Cardápio Avançado e Pedidos).
-Base: V21.13.1, sem remover recursos.
+Versão oficial: Fase 1 do roadmap — Estoque e pedidos avançados.
+Base: V21.13.2 corrigida, sem mudar o design original e sem remover recursos.
 
-Consulte README-V21.13.2.txt para instruções de atualização e testes.
-Consulte CHANGELOG-V21.13.2.txt para a causa do problema e o que foi corrigido.
+Consulte README-V21.14.0.txt para o que mudou e como atualizar.
+Consulte CHANGELOG-V21.14.0.txt para o detalhamento técnico.
 
 Não altere nem recrie variáveis de ambiente, integrações ou dados persistentes.

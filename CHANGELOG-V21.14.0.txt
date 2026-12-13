@@ -1,0 +1,53 @@
+CHANGELOG — V21.14.0 (Estoque e pedidos avançados)
+Base: V21.13.2 corrigida. Design original intocado (style.css sem alteração;
+admin.html só ganhou a aba "Estoque" reusando as classes existentes).
+
+SERVIDOR (server.js)
+- Estado ganha inventoryMovements (histórico, teto de 2000 registros),
+  normalizado com default para estados antigos.
+- Fila única withOrderMutation serializa intake de pedidos, mudança de estado
+  no painel e salvamentos que alteram estoque (PUT /api/state,
+  POST /api/demo/register, PUT /api/public-sites/:id), sempre com rollback
+  completo do estado se a persistência falhar.
+- Intake: aceita clientRequestId opcional (8-128 caracteres seguros). Mesmo
+  siteId+clientRequestId retorna o pedido existente (HTTP 200, duplicate:true)
+  sem baixar estoque de novo. Sem o campo (sites antigos), comportamento igual
+  ao anterior.
+- Semântica de estoque: reserva na entrada (movimentação "reserve", delta
+  negativo), consolidação na confirmação (aceito/preparando/pronto/concluído,
+  movimentação "confirm", delta 0), devolução no cancelamento (movimentação
+  "return", delta positivo, uma única vez via stockReturnedAt). Pedido
+  cancelado não reabre (HTTP 409). Ajuste manual de estoque ao salvar site é
+  registrado como "adjustment".
+- Pedido ganha clientRequestId (quando enviado), stockState
+  (reserved/confirmed/returned/none), stockReservedAt, stockConfirmedAt e
+  stockReturnedAt. Item do pedido ganha trackStock (lib/order-utils.js e
+  cópia da raiz sincronizadas).
+- GET /api/admin/inbox passa a incluir inventoryMovements e stock, e não cai
+  mais inteiro quando as reservas do Supabase estão indisponíveis (retorna
+  reservationsWarning e as reservas do estado). Novo endpoint autenticado
+  GET /api/admin/inventory-movements?siteId=&limit=.
+- Espelho opcional das movimentações na tabela radar_inventory_movements
+  (supabase-v21.14.0.sql), best-effort: sem a migração, desativa sozinho e o
+  histórico segue no estado persistido.
+
+CARRINHO GERADO (app.js)
+- Gera um clientRequestId por tentativa de envio, reusa em retry/clique duplo
+  e renova após sucesso. Nenhuma mudança visual no site gerado.
+
+PAINEL DO ESTABELECIMENTO (admin.html/admin.js)
+- Nova aba "Estoque": estoque atual dos itens controlados + histórico de
+  movimentações, reusando cards/pills existentes, sem CSS novo.
+- Atualização automática a cada 15s (pedidos/estoque/histórico), pausando com
+  aba oculta ou durante edição (foco em campo/select do painel) e só
+  redesenhando quando algo mudou.
+
+SQL
+- Novo supabase-v21.14.0.sql (idempotente, opcional) e mesmo bloco anexado ao
+  supabase-setup.sql. Nenhuma migração obrigatória.
+
+TESTES
+- Novos testes de integração (test/inventory-orders.test.js): duplicado não
+  baixa 2x, payload antigo funciona, compras simultâneas respeitam o estoque,
+  confirmação consolida, cancelamento devolve 1x, histórico registrado,
+  pedido cancelado não reabre. Regressão do site gerado cobre clientRequestId.

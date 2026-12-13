@@ -38,9 +38,12 @@ test('servidor registra pedidos, valida estoque e grava o estado antes de confir
   const server = fs.readFileSync(new URL('../server.js', import.meta.url), 'utf8');
   assert.match(server, /app\.post\("\/api\/intake\/orders"/);
   assert.match(server, /validateMenuOrder\(menu,requested\)/);
-  assert.match(server, /line\.source\.stock=Math\.max\(0,Number\(line\.source\.stock\|\|0\)-line\.record\.quantity\)/);
+  assert.match(server, /type:"reserve"/);
+  assert.match(server, /clientRequestId/);
+  assert.match(server, /withOrderMutation/);
   assert.match(server, /if\(!await persistState\(\)\)/);
   assert.match(server, /orderMutationQueue/);
+  assert.match(server, /inventoryMovements/);
   assert.match(server, /Access-Control-Allow-Origin/);
   assert.match(server, /Access-Control-Allow-Methods/);
 });
