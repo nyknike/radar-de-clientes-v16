@@ -5,7 +5,7 @@ export function getIntegrationStatus() {
     supabase: { configured: present("SUPABASE_URL") && present("SUPABASE_SERVICE_ROLE_KEY"), variables: { url: present("SUPABASE_URL"), serviceRoleKey: present("SUPABASE_SERVICE_ROLE_KEY") } },
     openrouter: { configured: present("OPENROUTER_API_KEY"), model: process.env.OPENROUTER_MODEL || "openrouter/free" },
     cloudflare: { configured: present("CLOUDFLARE_API_TOKEN") && present("CLOUDFLARE_ACCOUNT_ID"), variables: { apiToken: present("CLOUDFLARE_API_TOKEN"), accountId: present("CLOUDFLARE_ACCOUNT_ID") }, pagesProject: process.env.CLOUDFLARE_PAGES_PROJECT || "radar-clientes-sites" },
-    mercadopago: { configured: present("MP_ACCESS_TOKEN"), publicBaseUrlConfigured: present("PUBLIC_BASE_URL"), webhook: "recepção básica; assinatura e atualização automática de pagamentos ainda precisam ser implementadas" },
+    mercadopago: { configured: present("PAYMENT_CREDENTIALS_KEY"), mode: "per-site", publicBaseUrlConfigured: present("PUBLIC_BASE_URL"), webhook: "V21.15.0: conta de cada restaurante, assinatura x-signature validada por site" },
     admin: { configured: present("ADMIN_PANEL_SECRET") }
   };
 }
@@ -35,11 +35,13 @@ export async function testIntegration(provider) {
       return { provider, ok: true, message: "Cloudflare autenticou a conta. Isso não confirma ainda uma publicação Pages.", elapsedMs: Date.now() - start };
     }
     if (provider === "mercadopago") {
-      const token = process.env.MP_ACCESS_TOKEN;
-      if (!token) throw new Error("Configure MP_ACCESS_TOKEN.");
-      const response = await fetchWithTimeout("https://api.mercadopago.com/users/me", { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } });
-      if (!response.ok) throw new Error("Mercado Pago recusou a verificação. Confira o token e se ele pertence ao ambiente correto.");
-      return { provider, ok: true, message: "Token Mercado Pago aceito. Isso não confirma o fluxo completo de checkout/webhook.", elapsedMs: Date.now() - start };
+      // V21.15.0: não existe mais token único da plataforma. Cada restaurante
+      // conecta a própria conta no painel; aqui só conferimos a chave que
+      // criptografa as credenciais de cada site.
+      const key = String(process.env.PAYMENT_CREDENTIALS_KEY || "").trim();
+      const valid = /^[0-9a-fA-F]{64}$/.test(key) || (() => { try { return Buffer.from(key, "base64").length === 32; } catch { return false; } })();
+      if (!valid) throw new Error("Configure PAYMENT_CREDENTIALS_KEY (32 bytes em hex ou base64) para habilitar pagamentos por restaurante.");
+      return { provider, ok: true, message: "Chave de criptografia de credenciais presente. Cada restaurante conecta a própria conta Mercado Pago no painel do estabelecimento.", elapsedMs: Date.now() - start };
     }
     if (provider === "openrouter") {
       const key = process.env.OPENROUTER_API_KEY;

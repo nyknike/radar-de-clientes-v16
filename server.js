@@ -38,6 +38,8 @@ async function importWithRootFallback(canonical, fallback, label) {
 }
 const { preserveExplicitPrice } = await importWithRootFallback("./lib/site-builder.js", "./site-builder.js", "do gerador de sites");
 const { validateMenuOrder, normalizeMenuText } = await importWithRootFallback("./lib/order-utils.js", "./order-utils.js", "de pedidos");
+const paymentsModule = await importWithRootFallback("./lib/payments.js", "./payments.js", "de pagamentos");
+const { parseCredentialsKey, credentialsKeyConfigured, encryptSecret, decryptSecret, maskSecret, publicPaymentConfig, buildExternalReference, parseExternalReference, mapMercadoPagoStatus, verifyWebhookSignature, createMercadoPagoClient, MercadoPagoError } = paymentsModule;
 const execFileAsync = promisify(execFile);
 
 const app = express();
@@ -45,7 +47,7 @@ const PORT = process.env.PORT || 10000;
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 app.use(express.json({limit:"25mb"}));
 // Pedidos são enviados por sites públicos, inclusive páginas estáticas hospedadas fora do domínio do Radar.
-app.use((req,res,next)=>{if(req.path==="/api/intake/orders"){res.setHeader("Access-Control-Allow-Origin","*");res.setHeader("Access-Control-Allow-Methods","POST, OPTIONS");res.setHeader("Access-Control-Allow-Headers","Content-Type");if(req.method==="OPTIONS")return res.sendStatus(204);}next();});
+app.use((req,res,next)=>{if(req.path==="/api/intake/orders"||req.path==="/api/public/payment-options"||/^\/api\/public\/orders\/[^/]+\/(payment|payment-status)$/.test(req.path)){res.setHeader("Access-Control-Allow-Origin","*");res.setHeader("Access-Control-Allow-Methods","POST, OPTIONS");res.setHeader("Access-Control-Allow-Headers","Content-Type");if(req.method==="OPTIONS")return res.sendStatus(204);}next();});
 app.use((req,res,next)=>{ if(req.path==="/"||req.path==="/index.html"||(req.path.startsWith("/demo/")||req.path.startsWith("/site/"))||req.path.endsWith(".js")||req.path.endsWith(".css")){res.setHeader("Cache-Control","no-store, no-cache, must-revalidate, proxy-revalidate");res.setHeader("Pragma","no-cache");res.setHeader("Expires","0");} next(); });
 
 // V18.0.0: o banco remoto é obrigatório em produção. O arquivo local é apenas
@@ -53,7 +55,7 @@ app.use((req,res,next)=>{ if(req.path==="/"||req.path==="/index.html"||(req.path
 const DATA_DIR = process.env.DATA_DIR || path.join(ROOT, "data");
 const STATE_FILE = path.join(DATA_DIR, "radar-state.json");
 const isProduction = process.env.NODE_ENV === "production";
-let state = { sales: [], platforms: [], events: [], publishedSites: [], reservations: [], orders: [], inventoryMovements: [], clientData: {} };
+let state = { sales: [], platforms: [], events: [], publishedSites: [], reservations: [], orders: [], inventoryMovements: [], paymentConfigs: {}, paymentTransactions: [], clientData: {} };
 const storage = { configured: false, connected: false, error: null, checkedAt: null, host: null, failureCode: null, failureHint: null };
 let lastRemoteAttemptAt = 0;
 
@@ -121,6 +123,8 @@ function normalizeState(x={}) {
     reservations: Array.isArray(x.reservations) ? x.reservations : [],
     orders: Array.isArray(x.orders) ? x.orders : [],
     inventoryMovements: Array.isArray(x.inventoryMovements) ? x.inventoryMovements.slice(-2000) : [],
+    paymentConfigs: x.paymentConfigs && typeof x.paymentConfigs === "object" && !Array.isArray(x.paymentConfigs) ? x.paymentConfigs : {},
+    paymentTransactions: Array.isArray(x.paymentTransactions) ? x.paymentTransactions.slice(-2000) : [],
     clientData: x.clientData && typeof x.clientData === "object" && !Array.isArray(x.clientData) ? x.clientData : {}
   };
 }
@@ -269,9 +273,107 @@ function detectStockAdjustments(previousPlatforms, nextPlatforms, reason) {
 function snapshotState() { return JSON.stringify(state); }
 function restoreState(snapshot) { state = normalizeState(JSON.parse(snapshot)); }
 
+// V21.15.0 — Pagamentos Mercado Pago por site/restaurante (dinheiro direto na
+// conta de cada restaurante). Credenciais ficam fora do objeto do site,
+// criptografadas em state.paymentConfigs; nunca vão para o frontend.
+const PAYMENT_TRANSACTION_LIMIT = 2000;
+const PAYMENT_EXPIRY_MS = 30 * 60 * 1000;
+function sanitizePlatform(platform) {
+  if (!platform || typeof platform !== "object") return platform;
+  const clean = { ...platform };
+  for (const key of Object.keys(clean)) {
+    if (/mercadopago|payment|accessToken|webhookSecret/i.test(key)) delete clean[key];
+  }
+  return clean;
+}
+function publicState() {
+  const paymentConfigs = {};
+  for (const [siteId, record] of Object.entries(state.paymentConfigs || {})) paymentConfigs[siteId] = publicPaymentConfig(siteId, record);
+  return { ...state, platforms: state.platforms.map(sanitizePlatform), publishedSites: state.publishedSites.map(x => x?.platform ? { ...x, platform: sanitizePlatform(x.platform) } : x), paymentConfigs };
+}
+function paymentConfigForSite(siteId) { return state.paymentConfigs?.[String(siteId)] || null; }
+function paymentEnabledForSite(siteId) {
+  const record = paymentConfigForSite(siteId);
+  return Boolean(record?.accessTokenEnc && record?.webhookSecretEnc && credentialsKeyConfigured());
+}
+function decryptSiteCredentials(siteId) {
+  const record = paymentConfigForSite(siteId);
+  const key = parseCredentialsKey(process.env.PAYMENT_CREDENTIALS_KEY);
+  if (!record || !key) return null;
+  return {
+    accessToken: decryptSecret(record.accessTokenEnc, key, `${siteId}:accessToken`),
+    webhookSecret: decryptSecret(record.webhookSecretEnc, key, `${siteId}:webhookSecret`)
+  };
+}
+function publicBaseUrl(req) {
+  const configured = String(process.env.PUBLIC_BASE_URL || "").trim().replace(/\/$/, "");
+  if (configured) return configured;
+  return `${req.protocol}://${req.get("host")}`;
+}
+function webhookUrlForSite(req, siteId) {
+  return `${publicBaseUrl(req)}/api/payment/webhook?siteId=${encodeURIComponent(siteId)}`;
+}
+function transactionsForSite(siteId, limit = 200) {
+  return state.paymentTransactions.filter(x => String(x.siteId) === String(siteId)).slice(-Math.max(1, Math.min(500, limit))).reverse();
+}
+function recordPaymentTransaction(tx) {
+  state.paymentTransactions.push(tx);
+  if (state.paymentTransactions.length > PAYMENT_TRANSACTION_LIMIT) state.paymentTransactions = state.paymentTransactions.slice(-PAYMENT_TRANSACTION_LIMIT);
+  return tx;
+}
+function trackedOrderLines(order, menu) {
+  return (Array.isArray(order.items) ? order.items : []).filter(line => {
+    if (line.trackStock === true) return true;
+    if (line.trackStock === false) return false;
+    const found = menu.find(x => normalizeMenuText(x?.name) === normalizeMenuText(line.name) && normalizeMenuText(x?.cat) === normalizeMenuText(line.cat));
+    return Boolean(found?.trackStock);
+  });
+}
+// Consolida a baixa uma única vez (reserva já saiu do disponível ao receber).
+function confirmOrderStock(order, reason) {
+  const movements = [];
+  if (order.stockConfirmedAt || order.stockReturnedAt) return movements;
+  const platform = platformForSite(order.siteId);
+  const menu = Array.isArray(platform?.items) ? platform.items : [];
+  const tracked = trackedOrderLines(order, menu);
+  for (const line of tracked) {
+    const quantity = Math.max(1, Math.floor(Number(line.quantity) || 1));
+    const found = menu.find(x => normalizeMenuText(x?.name) === normalizeMenuText(line.name) && normalizeMenuText(x?.cat) === normalizeMenuText(line.cat));
+    const current = found?.trackStock ? Math.max(0, Number(found.stock || 0)) : null;
+    movements.push(recordInventoryMovement({ siteId: order.siteId, itemName: line.name, cat: line.cat, type: "confirm", delta: 0, before: current, after: current, orderId: order.id, reason: `${reason} (${quantity} un.)` }));
+  }
+  if (tracked.length) { order.stockState = "confirmed"; order.stockConfirmedAt = new Date().toISOString(); }
+  return movements;
+}
+// Devolve a reserva uma única vez (cancelamento/expiração/rejeição/estorno).
+function returnOrderStock(order, reason) {
+  const movements = [];
+  if (order.stockReturnedAt) return movements;
+  const platform = platformForSite(order.siteId);
+  const menu = Array.isArray(platform?.items) ? platform.items : [];
+  const tracked = trackedOrderLines(order, menu);
+  for (const line of tracked) {
+    const quantity = Math.max(1, Math.floor(Number(line.quantity) || 1));
+    const found = menu.find(x => normalizeMenuText(x?.name) === normalizeMenuText(line.name) && normalizeMenuText(x?.cat) === normalizeMenuText(line.cat));
+    if (found?.trackStock) {
+      const before = Math.max(0, Number(found.stock || 0)), after = before + quantity;
+      found.stock = after;
+      movements.push(recordInventoryMovement({ siteId: order.siteId, itemName: line.name, cat: line.cat, type: "return", delta: quantity, before, after, orderId: order.id, reason }));
+    } else {
+      movements.push(recordInventoryMovement({ siteId: order.siteId, itemName: line.name, cat: line.cat, type: "return", delta: quantity, before: null, after: null, orderId: order.id, reason: `${reason} — item não encontrado no cardápio atual, estoque não reaplicado` }));
+    }
+  }
+  if (tracked.length) {
+    order.stockState = "returned";
+    order.stockReturnedAt = new Date().toISOString();
+    if (platform && movements.some(m => m.after !== null)) applyPlatformToState(order.siteId, { ...platform, items: menu, updatedAt: new Date().toISOString() });
+  }
+  return movements;
+}
+
 const integrationStatus = getIntegrationStatus();
 const cfg = {
-  payment: integrationStatus.mercadopago.configured ? "mercadopago-configured" : "manual",
+  payment: credentialsKeyConfigured() ? "mercadopago-per-site" : "manual",
   hosting: integrationStatus.cloudflare.configured ? "cloudflare-configured" : "manual",
   domain: process.env.DOMAIN_PROVIDER || "manual",
   ai: integrationStatus.openrouter.configured ? "openrouter-configured" : "not-configured"
@@ -552,17 +654,17 @@ app.post("/api/ai/generate-image", adminAuth, async (req,res)=>{
 app.get("/api/health", async (_req,res)=>{
   await stateReady;
   if(isProduction && !storage.connected && Date.now()-lastRemoteAttemptAt>20000) await loadRemoteState();
-  res.status(200).json({ok:true,version:"V21.14.1",persistentStorage:storage.connected,storage:{configured:storage.configured,connected:storage.connected,error:storage.connected?null:storage.error,host:storage.host,failureCode:storage.failureCode,failureHint:storage.failureHint,checkedAt:storage.checkedAt},integrations:cfg});
+  res.status(200).json({ok:true,version:"V21.15.0",persistentStorage:storage.connected,storage:{configured:storage.configured,connected:storage.connected,error:storage.connected?null:storage.error,host:storage.host,failureCode:storage.failureCode,failureHint:storage.failureHint,checkedAt:storage.checkedAt},integrations:cfg,payments:{enabled:credentialsKeyConfigured(),encryptionConfigured:credentialsKeyConfigured(),connectedSites:Object.keys(state.paymentConfigs||{}).length}});
 });
 
 // Status público mostra apenas se variáveis existem; nunca devolve valores secretos.
 app.get("/api/integrations/status", (_req,res)=>{
   res.setHeader("Cache-Control", "no-store");
-  res.json({ok:true,version:"V21.14.1",integrations:getIntegrationStatus()});
+  res.json({ok:true,version:"V21.15.0",integrations:getIntegrationStatus()});
 });
 
 // O servidor é a fonte compartilhada dos dados entre dispositivos.
-app.get("/api/state", adminAuth, async (_req,res)=>{if(!await requireStorage(res)) return;res.setHeader("Cache-Control","no-store");res.json({ok:true,state});});
+app.get("/api/state", adminAuth, async (_req,res)=>{if(!await requireStorage(res)) return;res.setHeader("Cache-Control","no-store");res.json({ok:true,state:publicState()});});
 app.put("/api/state", adminAuth, async (req,res)=>{
   if(!await requireStorage(res)) return;
   const body=req.body||{};
@@ -576,7 +678,7 @@ app.put("/api/state", adminAuth, async (req,res)=>{
   await withOrderMutation(async ()=>{
     const previousSnapshot=snapshotState(), previousPlatforms=JSON.parse(JSON.stringify(state.platforms));
     if(body.sales!==undefined) state.sales=body.sales;
-    if(body.platforms!==undefined) state.platforms=body.platforms;
+    if(body.platforms!==undefined) state.platforms=body.platforms.map(sanitizePlatform);
     if(body.clientData!==undefined) state.clientData={...(state.clientData||{}),...body.clientData};
     const movements=body.platforms!==undefined?detectStockAdjustments(previousPlatforms,state.platforms,"Ajuste manual de estoque salvo pelo painel"):[];
     if(!await persistState()){restoreState(previousSnapshot);return res.status(500).json({ok:false,error:"Não foi possível persistir os dados no servidor. Confira a configuração do banco ou disco."});}
@@ -603,7 +705,7 @@ app.get("/api/site/:id", async (req,res)=>{
   const published=state.publishedSites.find(x=>String(x.id)===id);
   if(published?.platform){
     const sale=state.sales.find(x=>String(x.platformId||x.businessId)===id||String(x.businessId)===id)||null;
-    return res.json({ok:true,kind:sale?"demo":"published",platform:published.platform,sale:sale?{id:sale.id,name:sale.name,stage:sale.stage,demoViewedAt:sale.demoViewedAt||null,approvedAt:sale.approvedAt||null}:null});
+    return res.json({ok:true,kind:sale?"demo":"published",platform:sanitizePlatform(published.platform),sale:sale?{id:sale.id,name:sale.name,stage:sale.stage,demoViewedAt:sale.demoViewedAt||null,approvedAt:sale.approvedAt||null}:null});
   }
   // Compatibilidade com links antigos que usavam o ID da venda.
   const sale=state.sales.find(x=>String(x.id)===id);
@@ -611,11 +713,11 @@ app.get("/api/site/:id", async (req,res)=>{
     const platform=state.publishedSites.find(x=>String(x.id)===String(sale.platformId||sale.businessId))?.platform
       ||state.platforms.find(x=>String(x.id)===String(sale.platformId||sale.businessId));
     if(!platform) return res.status(404).json({ok:false,error:"A demonstração existe, mas o projeto do site não foi encontrado no servidor."});
-    return res.json({ok:true,kind:"demo",platform,sale:{id:sale.id,name:sale.name,stage:sale.stage,demoViewedAt:sale.demoViewedAt||null,approvedAt:sale.approvedAt||null}});
+    return res.json({ok:true,kind:"demo",platform:sanitizePlatform(platform),sale:{id:sale.id,name:sale.name,stage:sale.stage,demoViewedAt:sale.demoViewedAt||null,approvedAt:sale.approvedAt||null}});
   }
   const platform=state.platforms.find(x=>String(x.id)===id);
   if(!platform) return res.status(404).json({ok:false,error:"Site não encontrado no armazenamento público do servidor."});
-  res.json({ok:true,kind:"published",platform,sale:null});
+  res.json({ok:true,kind:"published",platform:sanitizePlatform(platform),sale:null});
 });
 
 app.post("/api/demo/register", adminAuth, async (req,res)=>{
@@ -633,7 +735,7 @@ app.post("/api/demo/register", adminAuth, async (req,res)=>{
     const previousSnapshot=snapshotState(), previousPlatforms=JSON.parse(JSON.stringify(state.platforms));
     const savedAt=new Date().toISOString();
     const cleanSale={...sale,platformId:id,businessId:id,updatedAt:savedAt};
-    const cleanPlatform={...platform,updatedAt:platform.updatedAt||savedAt};
+    const cleanPlatform={...sanitizePlatform(platform),updatedAt:platform.updatedAt||savedAt};
     const sales=[...state.sales];
     const saleIndex=sales.findIndex(x=>String(x.id)===String(cleanSale.id));
     if(saleIndex<0)sales.push(cleanSale);else sales[saleIndex]={...sales[saleIndex],...cleanSale};
@@ -657,7 +759,7 @@ app.post("/api/demo/register", adminAuth, async (req,res)=>{
 });
 app.put("/api/public-sites/:id", adminAuth, async (req,res)=>{
   if(!await requireStorage(res)) return;
-  const id=String(req.params.id||"").trim(), platform=req.body?.platform;
+  const id=String(req.params.id||"").trim(), platform=sanitizePlatform(req.body?.platform);
   const html=typeof req.body?.html==="string"?req.body.html:null;
   if(!id||id.length>120||!platform||String(platform.id)!==id) return res.status(400).json({ok:false,error:"Dados do site público inválidos."});
   if(html && (!/^\s*<!doctype html/i.test(html) || html.length>4*1024*1024)) return res.status(413).json({ok:false,error:"O HTML do site precisa ser completo e ter até 4 MB. Reduza imagens muito grandes e tente novamente."});
@@ -678,7 +780,7 @@ app.put("/api/public-sites/:id", adminAuth, async (req,res)=>{
 });
 app.get("/api/public-status", async (_req,res)=>{
   if(!await requireStorage(res)) return;
-  res.json({ok:true,version:"V21.14.1",persistentStorage:storage.connected,sales:state.sales.length,platforms:state.platforms.length,publishedSites:state.publishedSites.length});
+  res.json({ok:true,version:"V21.15.0",persistentStorage:storage.connected,sales:state.sales.length,platforms:state.platforms.length,publishedSites:state.publishedSites.length});
 });
 
 app.post("/api/demo/:id/event", async (req,res)=>{
@@ -814,7 +916,7 @@ app.post("/api/intake/orders", limitIntake, async (req,res)=>{
   await withOrderMutation(async ()=>{
     if(clientRequestId){
       const duplicate=state.orders.find(x=>String(x.siteId)===siteId&&x.clientRequestId===clientRequestId);
-      if(duplicate) return res.status(200).json({ok:true,id:duplicate.id,status:duplicate.status,total:duplicate.total,items:duplicate.items,fulfillment:duplicate.fulfillment,duplicate:true});
+      if(duplicate) return res.status(200).json({ok:true,id:duplicate.id,status:duplicate.status,total:duplicate.total,items:duplicate.items,fulfillment:duplicate.fulfillment,duplicate:true,payment:{available:paymentEnabledForSite(siteId),status:duplicate.paymentStatus||"unpaid"}});
     }
     const currentPlatform=platformForSite(siteId)||platform;
     const menu=Array.isArray(currentPlatform.items)?currentPlatform.items:[];
@@ -833,11 +935,11 @@ app.post("/api/intake/orders", limitIntake, async (req,res)=>{
     applyPlatformToState(siteId,updatedPlatform);
     const items=validated.map(x=>x.record),total=items.reduce((sum,x)=>sum+x.quantity*x.unitPrice,0);
     const hasTrackedStock=validated.some(x=>x.source.trackStock);
-    const item={id:orderId,siteId,name,contact,items,total:Math.round(total*100)/100,fulfillment,address,notes:cleanText(b.notes,1000),status:"received",createdAt:new Date().toISOString(),...(clientRequestId?{clientRequestId}:{}),stockState:hasTrackedStock?"reserved":"none",...(hasTrackedStock?{stockReservedAt:new Date().toISOString()}:{})};
+    const item={id:orderId,siteId,name,contact,items,total:Math.round(total*100)/100,fulfillment,address,notes:cleanText(b.notes,1000),status:"received",paymentStatus:"unpaid",paymentMethod:null,createdAt:new Date().toISOString(),...(clientRequestId?{clientRequestId}:{}),stockState:hasTrackedStock?"reserved":"none",...(hasTrackedStock?{stockReservedAt:new Date().toISOString()}:{})};
     state.orders.push(item);
     if(!await persistState()){restoreState(previousSnapshot);return res.status(500).json({ok:false,error:"Não foi possível salvar o pedido e atualizar o estoque. Nenhuma confirmação foi emitida."});}
     mirrorInventoryMovements(movements);
-    res.status(201).json({ok:true,id:item.id,status:item.status,total:item.total,items:item.items,fulfillment:item.fulfillment,duplicate:false});
+    res.status(201).json({ok:true,id:item.id,status:item.status,total:item.total,items:item.items,fulfillment:item.fulfillment,duplicate:false,payment:{available:paymentEnabledForSite(siteId),status:item.paymentStatus}});
   });
 });
 // V20.10.0 FASE 2: configuração administrativa de horários e mesas.
@@ -954,7 +1056,7 @@ app.get("/api/admin/inbox", adminAuth, async (req,res)=>{
     reservationsWarning='Reservas do banco indisponíveis: '+e.message;
     reservations=state.reservations.filter(x=>String(x.siteId)===siteId);
   }
-  res.json({ok:true,reservations,reservationsWarning,orders:state.orders.filter(x=>x.siteId===siteId),inventoryMovements:movementsForSite(siteId,200),stock:stockForSite(siteId)});
+  res.json({ok:true,reservations,reservationsWarning,orders:state.orders.filter(x=>x.siteId===siteId),inventoryMovements:movementsForSite(siteId,200),stock:stockForSite(siteId),paymentConfig:publicPaymentConfig(siteId,paymentConfigForSite(siteId)),paymentTransactions:transactionsForSite(siteId,200)});
 });
 app.get("/api/admin/inventory-movements", adminAuth, async (req,res)=>{
   if(!await requireStorage(res)) return;
@@ -989,44 +1091,15 @@ app.patch("/api/admin/orders/:id", adminAuth, async (req,res)=>{
     // Pedido cancelado já devolveu o estoque; reabrir sem baixar de novo
     // venderia além do estoque. Para atender de novo, o cliente faz novo pedido.
     if(previousStatus==="cancelled"&&status!=="cancelled") return res.status(409).json({ok:false,error:"Pedido cancelado não pode ser reaberto, porque o estoque já foi devolvido. Peça um novo pedido ao cliente."});
-    const previousSnapshot=snapshotState(), movements=[];
-    const platform=platformForSite(siteId);
-    const menu=Array.isArray(platform?.items)?platform.items:[];
-    const trackedLines=(Array.isArray(item.items)?item.items:[]).filter(line=>{
-      if(line.trackStock===true) return true;
-      if(line.trackStock===false) return false;
-      const found=menu.find(x=>normalizeMenuText(x?.name)===normalizeMenuText(line.name)&&normalizeMenuText(x?.cat)===normalizeMenuText(line.cat));
-      return Boolean(found?.trackStock);
-    });
-    if(status==="cancelled"&&previousStatus!=="cancelled"&&!item.stockReturnedAt){
+    const previousSnapshot=snapshotState();
+    let movements=[];
+    if(status==="cancelled"&&previousStatus!=="cancelled"){
       // Devolução única (idempotente): cancelar de novo não devolve de novo.
-      // Vale também para pedido concluído (devolução), desde que o admin
-      // cancele de propósito no painel.
-      for(const line of trackedLines){
-        const quantity=Math.max(1,Math.floor(Number(line.quantity)||1));
-        const found=menu.find(x=>normalizeMenuText(x?.name)===normalizeMenuText(line.name)&&normalizeMenuText(x?.cat)===normalizeMenuText(line.cat));
-        if(found?.trackStock){
-          const before=Math.max(0,Number(found.stock||0)), after=before+quantity;
-          found.stock=after;
-          movements.push(recordInventoryMovement({siteId,itemName:line.name,cat:line.cat,type:"return",delta:quantity,before,after,orderId:item.id,reason:previousStatus==="completed"?"Devolução de estoque após cancelamento de pedido concluído":"Devolução de estoque após cancelamento do pedido"}));
-        }else{
-          movements.push(recordInventoryMovement({siteId,itemName:line.name,cat:line.cat,type:"return",delta:quantity,before:null,after:null,orderId:item.id,reason:"Cancelamento: item não encontrado no cardápio atual, estoque não reaplicado"}));
-        }
-      }
-      if(trackedLines.length){item.stockState="returned";item.stockReturnedAt=new Date().toISOString();}
+      movements=returnOrderStock(item,previousStatus==="completed"?"Devolução de estoque após cancelamento de pedido concluído":"Devolução de estoque após cancelamento do pedido");
     }
-    if(["accepted","preparing","ready","completed"].includes(status)&&!item.stockConfirmedAt){
-      // Baixa consolidada na confirmação (a reserva já tinha saído do
-      // disponível ao receber; aqui só registra a consolidação, delta 0).
-      for(const line of trackedLines){
-        const quantity=Math.max(1,Math.floor(Number(line.quantity)||1));
-        const found=menu.find(x=>normalizeMenuText(x?.name)===normalizeMenuText(line.name)&&normalizeMenuText(x?.cat)===normalizeMenuText(line.cat));
-        const current=found?.trackStock?Math.max(0,Number(found.stock||0)):null;
-        movements.push(recordInventoryMovement({siteId,itemName:line.name,cat:line.cat,type:"confirm",delta:0,before:current,after:current,orderId:item.id,reason:`Baixa de estoque consolidada na confirmação do pedido (${quantity} un.)`}));
-      }
-      if(trackedLines.length){item.stockState="confirmed";item.stockConfirmedAt=new Date().toISOString();}
+    if(["accepted","preparing","ready","completed"].includes(status)){
+      movements=confirmOrderStock(item,"Baixa de estoque consolidada na confirmação do pedido");
     }
-    if(platform&&movements.some(m=>m.type==="return"&&m.after!==null)) applyPlatformToState(siteId,{...platform,items:menu,updatedAt:new Date().toISOString()});
     item.status=status; item.updatedAt=new Date().toISOString();
     if(!await persistState()){restoreState(previousSnapshot);return res.status(500).json({ok:false,error:"Não foi possível salvar a alteração. Nenhuma mudança foi aplicada."});}
     mirrorInventoryMovements(movements);
@@ -1034,37 +1107,246 @@ app.patch("/api/admin/orders/:id", adminAuth, async (req,res)=>{
   });
 });
 
-app.post("/api/payment/create", async (req,res)=>{
+// V21.15.0 — Pagamentos completos (Fase 2). Dinheiro direto na conta
+// Mercado Pago de cada restaurante; a plataforma nunca recebe nem repassa.
+app.get("/api/admin/payment-config", adminAuth, async (req,res)=>{
+  if(!await requireStorage(res)) return;
+  const siteId=cleanText(req.query.siteId,120);
+  if(!siteId) return res.status(400).json({ok:false,error:"Informe o siteId do estabelecimento."});
+  res.setHeader("Cache-Control","no-store");
+  res.json({ok:true,config:publicPaymentConfig(siteId,paymentConfigForSite(siteId)),webhookUrl:webhookUrlForSite(req,siteId)});
+});
+app.put("/api/admin/payment-config", adminAuth, async (req,res)=>{
+  if(!await requireStorage(res)) return;
+  const siteId=cleanText(req.body?.siteId,120);
+  const accessToken=String(req.body?.accessToken||"").trim();
+  const webhookSecret=String(req.body?.webhookSecret||"").trim();
+  if(!siteId) return res.status(400).json({ok:false,error:"Informe o siteId do estabelecimento."});
+  if(!platformForSite(siteId)&&!state.publishedSites.some(x=>String(x.id)===siteId)) return res.status(404).json({ok:false,error:"Estabelecimento não encontrado. Salve/publique o site antes de conectar o Mercado Pago."});
+  const key=parseCredentialsKey(process.env.PAYMENT_CREDENTIALS_KEY);
+  if(!key) return res.status(503).json({ok:false,error:"Pagamentos desabilitados: configure PAYMENT_CREDENTIALS_KEY no Render (32 bytes em hex ou base64). Sem ela, nenhum token é salvo."});
+  if(accessToken.length<20||accessToken.length>300) return res.status(400).json({ok:false,error:"Access token do Mercado Pago inválido. Copie o token da aplicação do restaurante em Suas integrações."});
+  if(webhookSecret.length<8||webhookSecret.length>300) return res.status(400).json({ok:false,error:"Segredo de webhook inválido. Copie a assinatura secreta gerada em Webhooks > Configurar notificações."});
+  let collector;
   try{
-    const {title="Site profissional",amount,externalReference,notificationUrl}=req.body||{};
-    const value=Number(amount);
-    if(!Number.isFinite(value)||value<=0) return res.status(400).json({ok:false,error:"Valor inválido."});
-    if(!process.env.MP_ACCESS_TOKEN){
-      return res.status(503).json({ok:false,configured:false,error:"Mercado Pago ainda não configurado no servidor."});
-    }
-    const base=process.env.PUBLIC_BASE_URL || `${req.protocol}://${req.get("host")}`;
-    const response=await fetch("https://api.mercadopago.com/checkout/preferences",{
-      method:"POST",
-      headers:{"Authorization":`Bearer ${process.env.MP_ACCESS_TOKEN}`,"Content-Type":"application/json"},
-      body:JSON.stringify({
-        items:[{id:externalReference||crypto.randomUUID(),title,quantity:1,currency_id:"BRL",unit_price:value}],
-        external_reference:externalReference||crypto.randomUUID(),
-        notification_url:notificationUrl||`${base}/api/payment/webhook`,
-        back_urls:{success:`${base}/?payment=success`,failure:`${base}/?payment=failure`,pending:`${base}/?payment=pending`},
-        auto_return:"approved"
-      })
-    });
-    const data=await response.json();
-    if(!response.ok)return res.status(response.status).json({ok:false,error:data?.message||"Erro ao criar cobrança.",details:data});
-    res.json({ok:true,id:data.id,checkoutUrl:data.init_point||data.sandbox_init_point});
-  }catch(err){res.status(500).json({ok:false,error:"Falha ao criar cobrança."});}
+    collector=await createMercadoPagoClient().getCollector(accessToken);
+  }catch(err){
+    return res.status(err instanceof MercadoPagoError?err.status:502).json({ok:false,error:err.message||"Não foi possível validar o token no Mercado Pago."});
+  }
+  const environment=/^TEST-/i.test(accessToken)?"test":"production";
+  await withOrderMutation(async ()=>{
+    const previousSnapshot=snapshotState();
+    const now=new Date().toISOString();
+    const previous=paymentConfigForSite(siteId);
+    state.paymentConfigs[siteId]={
+      provider:"mercadopago", source:"credentials", environment,
+      collectorId:collector.collectorId, collectorNickname:collector.nickname||null,
+      accessTokenEnc:encryptSecret(accessToken,key,`${siteId}:accessToken`),
+      webhookSecretEnc:encryptSecret(webhookSecret,key,`${siteId}:webhookSecret`),
+      accessTokenMask:maskSecret(accessToken),
+      connectedAt:previous?.connectedAt||now, updatedAt:now
+    };
+    if(!await persistState()){restoreState(previousSnapshot);return res.status(500).json({ok:false,error:"Não foi possível salvar a conexão de pagamento."});}
+    res.json({ok:true,config:publicPaymentConfig(siteId,paymentConfigForSite(siteId)),webhookUrl:webhookUrlForSite(req,siteId),message:environment==="test"?"Conta de TESTE conectada. Pagamentos de teste não movimentam dinheiro real.":"Conta Mercado Pago do restaurante conectada."});
+  });
+});
+app.delete("/api/admin/payment-config", adminAuth, async (req,res)=>{
+  if(!await requireStorage(res)) return;
+  const siteId=cleanText(req.body?.siteId||req.query.siteId,120);
+  if(!siteId) return res.status(400).json({ok:false,error:"Informe o siteId do estabelecimento."});
+  await withOrderMutation(async ()=>{
+    const previousSnapshot=snapshotState();
+    delete state.paymentConfigs[siteId];
+    if(!await persistState()){restoreState(previousSnapshot);return res.status(500).json({ok:false,error:"Não foi possível desconectar a conta de pagamento."});}
+    res.json({ok:true,config:publicPaymentConfig(siteId,null)});
+  });
+});
+app.get("/api/admin/payment-transactions", adminAuth, async (req,res)=>{
+  if(!await requireStorage(res)) return;
+  const siteId=cleanText(req.query.siteId,120);
+  if(!siteId) return res.status(400).json({ok:false,error:"Informe o siteId do estabelecimento."});
+  const limit=Math.max(1,Math.min(500,Number(req.query.limit)||200));
+  res.setHeader("Cache-Control","no-store");
+  res.json({ok:true,siteId,paymentConfig:publicPaymentConfig(siteId,paymentConfigForSite(siteId)),paymentTransactions:transactionsForSite(siteId,limit)});
 });
 
-app.post("/api/payment/webhook",(req,res)=>{
-  // A produção deve validar a assinatura enviada pelo provedor antes de alterar o pedido.
-  // O endpoint existe para receber os eventos e será conectado ao armazenamento do CRM.
-  console.log("Pagamento webhook recebido",req.body?.type||req.body?.action||"evento");
-  res.sendStatus(200);
+// Opções públicas para o carrinho do site gerado decidir o que mostrar.
+app.get("/api/public/payment-options", async (req,res)=>{
+  if(!await requireStorage(res)) return;
+  const siteId=cleanText(req.query.siteId,120);
+  if(!siteId) return res.status(400).json({ok:false,error:"Informe o siteId."});
+  const available=paymentEnabledForSite(siteId);
+  res.setHeader("Cache-Control","no-store");
+  res.json({ok:true,siteId,payment:{available,methods:available?["pix","card"]:[]}});
+});
+app.get("/api/public/orders/:id/payment-status", async (req,res)=>{
+  if(!await requireStorage(res)) return;
+  const siteId=cleanText(req.query.siteId,120);
+  const order=state.orders.find(x=>x.id===String(req.params.id)&&String(x.siteId)===siteId);
+  if(!order) return res.status(404).json({ok:false,error:"Pedido não encontrado."});
+  res.setHeader("Cache-Control","no-store");
+  res.json({ok:true,id:order.id,status:order.status,paymentStatus:order.paymentStatus||"unpaid",paymentMethod:order.paymentMethod||null,total:order.total});
+});
+
+// Cria o pagamento online de um pedido já registrado (total do servidor).
+app.post("/api/public/orders/:id/payment", limitIntake, async (req,res)=>{
+  if(!await requireStorage(res)) return;
+  const siteId=cleanText(req.body?.siteId,120);
+  const method=String(req.body?.method||"");
+  const payerEmail=cleanText(req.body?.payerEmail,180).toLowerCase();
+  if(!["pix","card"].includes(method)) return res.status(400).json({ok:false,error:"Método de pagamento inválido. Use pix ou card."});
+  if(method==="pix"&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(payerEmail)) return res.status(400).json({ok:false,error:"Informe um e-mail válido para gerar o Pix."});
+  if(!paymentEnabledForSite(siteId)) return res.status(503).json({ok:false,error:"Pagamento online não está ativo neste estabelecimento. Combine o pagamento pelo WhatsApp."});
+  await withOrderMutation(async ()=>{
+    const order=state.orders.find(x=>x.id===String(req.params.id)&&String(x.siteId)===siteId);
+    if(!order) return res.status(404).json({ok:false,error:"Pedido não encontrado neste estabelecimento."});
+    if(order.status==="cancelled") return res.status(409).json({ok:false,error:"Este pedido foi cancelado. Faça um novo pedido para pagar online."});
+    if(order.paymentStatus==="approved") return res.status(409).json({ok:false,error:"Este pedido já foi pago."});
+    // Idempotência local: tentativa pendente do mesmo método é reaproveitada.
+    const pending=state.paymentTransactions.find(x=>x.orderId===order.id&&x.method===method&&x.status==="pending");
+    if(pending){
+      return res.json({ok:true,duplicate:true,transactionId:pending.id,method,status:pending.status,amount:pending.amount,qrCode:pending.qrCode||"",qrCodeBase64:pending.qrCodeBase64||"",ticketUrl:pending.ticketUrl||"",checkoutUrl:pending.checkoutUrl||"",expiresAt:pending.expiresAt});
+    }
+    let credentials;
+    try{ credentials=decryptSiteCredentials(siteId); }
+    catch{ return res.status(503).json({ok:false,error:"Credenciais de pagamento indisponíveis. O estabelecimento precisa reconectar a conta Mercado Pago."}); }
+    if(!credentials) return res.status(503).json({ok:false,error:"Pagamento online não está ativo neste estabelecimento."});
+    const platform=platformForSite(siteId);
+    const amount=Math.round(Number(order.total)*100)/100;
+    if(!Number.isFinite(amount)||amount<=0) return res.status(409).json({ok:false,error:"Total do pedido inválido para pagamento online."});
+    const transactionId=crypto.randomUUID();
+    const idempotencyKey=`radar-${transactionId}`;
+    const expiresAt=new Date(Date.now()+PAYMENT_EXPIRY_MS).toISOString();
+    const externalReference=buildExternalReference(siteId,order.id);
+    const notificationUrl=webhookUrlForSite(req,siteId);
+    const client=createMercadoPagoClient();
+    let created;
+    try{
+      if(method==="pix"){
+        created=await client.createPixPayment({token:credentials.accessToken,amount,description:`Pedido ${order.id} — ${platform?.name||"Radar"}`,externalReference,payerEmail,notificationUrl,idempotencyKey,expiresAt});
+      }else{
+        const back=`${publicBaseUrl(req)}/site/${encodeURIComponent(siteId)}`;
+        created=await client.createCheckoutPreference({token:credentials.accessToken,amount,title:`Pedido — ${platform?.name||"Radar"}`,externalReference,notificationUrl,backUrls:{success:back,failure:back,pending:back},idempotencyKey,expiresAt});
+      }
+    }catch(err){
+      return res.status(err instanceof MercadoPagoError?err.status:502).json({ok:false,error:err.message||"Não foi possível criar o pagamento no Mercado Pago."});
+    }
+    const previousSnapshot=snapshotState();
+    const tx=recordPaymentTransaction({
+      id:transactionId,siteId,orderId:order.id,provider:"mercadopago",method,
+      amount,status:"pending",mpPaymentId:method==="pix"?created.id:null,mpPreferenceId:method==="card"?created.id:null,
+      externalReference,idempotencyKey,qrCode:created.qrCode||"",qrCodeBase64:created.qrCodeBase64||"",
+      ticketUrl:created.ticketUrl||"",checkoutUrl:created.checkoutUrl||"",expiresAt:created.dateOfExpiration||expiresAt,
+      createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()
+    });
+    order.paymentStatus="pending";order.paymentMethod=method;order.paymentTransactionId=transactionId;order.updatedAt=new Date().toISOString();
+    if(!await persistState()){restoreState(previousSnapshot);return res.status(500).json({ok:false,error:"O pagamento foi criado no Mercado Pago, mas não foi possível registrar a transação. Não pague ainda; tente novamente."});}
+    res.status(201).json({ok:true,duplicate:false,transactionId:tx.id,method,status:tx.status,amount:tx.amount,qrCode:tx.qrCode,qrCodeBase64:tx.qrCodeBase64,ticketUrl:tx.ticketUrl,checkoutUrl:tx.checkoutUrl,expiresAt:tx.expiresAt});
+  });
+});
+
+// Aplica o estado consultado na API do MP ao pedido/transação (idempotente).
+function applyPaymentStatus({siteId,order,transaction,payment}) {
+  const mapped=mapMercadoPagoStatus(payment.status,payment.status_detail,payment.date_of_expiration);
+  const movements=[];
+  const now=new Date().toISOString();
+  if(transaction){
+    transaction.mpPaymentId=String(payment.id);
+    transaction.status=mapped;
+    transaction.mpStatus=String(payment.status||"");
+    transaction.mpStatusDetail=String(payment.status_detail||"");
+    transaction.updatedAt=now;
+    if(mapped==="approved"&&!transaction.approvedAt) transaction.approvedAt=now;
+  }
+  const previousPaymentStatus=order.paymentStatus||"unpaid";
+  if(previousPaymentStatus==="approved"&&mapped!=="refunded"){
+    // Pagamento já aprovado não regride por webhook atrasado/duplicado.
+    return {mapped:previousPaymentStatus,movements,ignored:true};
+  }
+  order.paymentStatus=mapped;
+  order.paymentMethod=transaction?.method||order.paymentMethod||null;
+  order.paymentId=String(payment.id);
+  order.paymentUpdatedAt=now;
+  order.updatedAt=now;
+  if(mapped==="approved"){
+    if(order.status==="received") order.status="accepted";
+    movements.push(...confirmOrderStock(order,"Baixa de estoque consolidada após pagamento aprovado no Mercado Pago"));
+  }else if(["rejected","cancelled","expired"].includes(mapped)){
+    // Sem pagamento, a reserva não fica presa: devolve uma única vez e
+    // cancela o pedido (o cliente refaz o pedido se quiser tentar de novo).
+    if(order.status!=="completed"){
+      movements.push(...returnOrderStock(order,`Devolução de estoque: pagamento ${mapped==="expired"?"Pix expirado":mapped==="rejected"?"rejeitado":"cancelado"} no Mercado Pago`));
+      order.status="cancelled";
+    }
+  }else if(mapped==="refunded"){
+    if(order.status!=="completed"){
+      movements.push(...returnOrderStock(order,"Devolução de estoque após estorno do pagamento no Mercado Pago"));
+      order.status="cancelled";
+    }
+  }
+  return {mapped,movements,ignored:false};
+}
+
+// Webhook: valida a assinatura com o segredo DO SITE, consulta a API com o
+// token DO RESTAURANTE e só então atualiza. Nunca confirma pela tela de retorno.
+app.post("/api/payment/webhook", async (req,res)=>{
+  if(!await requireStorage(res)) return;
+  const dataId=String(req.query["data.id"]||req.body?.data?.id||"");
+  const type=String(req.query.type||req.body?.type||req.body?.topic||"");
+  if(type&&type!=="payment") return res.sendStatus(200);
+  if(!dataId) return res.status(400).json({ok:false,error:"Notificação sem id de pagamento."});
+  let siteId=cleanText(req.query.siteId,120);
+  if(!siteId){
+    const known=state.paymentTransactions.find(x=>String(x.mpPaymentId)===dataId);
+    if(known) siteId=known.siteId;
+  }
+  if(!siteId||!paymentConfigForSite(siteId)) return res.status(404).json({ok:false,error:"Estabelecimento da notificação não identificado."});
+  let credentials;
+  try{ credentials=decryptSiteCredentials(siteId); }
+  catch{ return res.status(503).json({ok:false,error:"Credenciais de pagamento indisponíveis."}); }
+  if(!credentials) return res.status(503).json({ok:false,error:"Pagamentos desabilitados no servidor."});
+  const valid=verifyWebhookSignature({signatureHeader:req.get("x-signature"),requestId:req.get("x-request-id"),dataId,secret:credentials.webhookSecret});
+  if(!valid) return res.status(401).json({ok:false,error:"Assinatura do webhook inválida."});
+  let payment;
+  try{
+    payment=await createMercadoPagoClient().getPayment({token:credentials.accessToken,paymentId:dataId});
+  }catch(err){
+    // 502 faz o Mercado Pago reenviar a notificação depois.
+    return res.status(502).json({ok:false,error:"Não foi possível consultar o pagamento no Mercado Pago."});
+  }
+  const ref=parseExternalReference(payment.external_reference);
+  if(!ref||ref.siteId!==siteId) return res.status(400).json({ok:false,error:"Pagamento não pertence a este estabelecimento."});
+  await withOrderMutation(async ()=>{
+    const order=state.orders.find(x=>x.id===ref.orderId&&String(x.siteId)===siteId);
+    if(!order) return res.status(404).json({ok:false,error:"Pedido do pagamento não encontrado."});
+    const amount=Number(payment.transaction_amount);
+    if(!Number.isFinite(amount)||Math.abs(amount-Number(order.total))>0.01){
+      return res.status(400).json({ok:false,error:"Valor do pagamento difere do total do pedido; nada foi confirmado."});
+    }
+    const previousSnapshot=snapshotState();
+    let transaction=state.paymentTransactions.find(x=>String(x.mpPaymentId)===String(payment.id))
+      ||state.paymentTransactions.find(x=>x.orderId===order.id&&x.status==="pending")
+      ||null;
+    if(!transaction){
+      transaction=recordPaymentTransaction({
+        id:crypto.randomUUID(),siteId,orderId:order.id,provider:"mercadopago",
+        method:String(payment.payment_method_id||"").toLowerCase()==="pix"?"pix":"card",
+        amount:Math.round(amount*100)/100,status:"pending",mpPaymentId:String(payment.id),mpPreferenceId:null,
+        externalReference:payment.external_reference,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()
+      });
+    }
+    const result=applyPaymentStatus({siteId,order,transaction,payment});
+    if(!await persistState()){restoreState(previousSnapshot);return res.status(500).json({ok:false,error:"Não foi possível registrar a atualização do pagamento."});}
+    mirrorInventoryMovements(result.movements);
+    res.json({ok:true,paymentStatus:result.mapped,ignored:result.ignored});
+  });
+});
+
+// Legado removido: não existe mais cobrança na conta da plataforma. O
+// pipeline comercial registra a venda manualmente; pedidos de clientes são
+// pagos direto na conta de cada restaurante (endpoints acima).
+app.post("/api/payment/create", (_req,res)=>{
+  res.status(503).json({ok:false,configured:false,error:"Cobrança na conta da plataforma desativada na V21.15.0. Pagamentos de pedidos caem direto na conta Mercado Pago de cada restaurante."});
 });
 
 const cloudflarePublishTimes = new Map();
@@ -1164,4 +1446,4 @@ app.use("/data", (_req,res)=>res.sendStatus(404));
 // IMPORTANTE: as rotas públicas vêm antes dos arquivos estáticos.
 // Assim /site/ID sempre entrega o shell do Radar, que então consulta /api/site/ID.
 app.use(express.static(ROOT));
-app.listen(PORT,()=>console.log(`Radar backend V21.14.1 em http://localhost:${PORT}`));
+app.listen(PORT,()=>console.log(`Radar backend V21.15.0 em http://localhost:${PORT}`));

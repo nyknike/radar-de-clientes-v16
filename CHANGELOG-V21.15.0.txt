@@ -1,0 +1,91 @@
+CHANGELOG — V21.15.0 (Fase 2: Pagamentos completos — Mercado Pago por restaurante)
+
+DECISÃO DE DESENHO
+- Dinheiro direto na conta de cada restaurante (decisão do Senhor Nike,
+  2026-12-14). Multi-conta por site.
+- Caminho desta versão: credenciais do próprio restaurante (access token +
+  segredo de webhook da aplicação dele), coladas no painel do
+  estabelecimento. O OAuth de marketplace do Mercado Pago exige aplicação
+  da plataforma (client_id/client_secret + redirect URI) que ainda não
+  existe; o registro guarda source="credentials" para migrar para OAuth
+  depois sem mudar checkout/webhook (ambos usam só o token do site).
+- Credenciais criptografadas em repouso com AES-256-GCM e a chave de
+  ambiente PAYMENT_CREDENTIALS_KEY (32 bytes hex/base64), com AAD por
+  site+campo. Sem a chave: pagamentos desabilitados com erro claro e
+  nenhum token é salvo. Token/segredo nunca retornam ao frontend (só
+  status e máscara), nunca vão para logs, zip ou objeto do site publicado
+  (sanitização na gravação e na leitura pública).
+
+SERVIDOR (server.js + novo lib/payments.js, cópia payments.js na raiz)
+- Estado ganha paymentConfigs (por site) e paymentTransactions
+  (histórico, teto de 2000), persistidos junto do estado/Supabase.
+- POST/GET/DELETE /api/admin/payment-config: conectar (valida o token em
+  GET /users/me com o token do restaurante), status mascarado, desconectar.
+- GET /api/admin/payment-transactions e inbox com transações + config.
+- GET /api/public/payment-options e /api/public/orders/:id/payment-status.
+- POST /api/public/orders/:id/payment: cria Pix (POST /v1/payments,
+  payment_method_id=pix, X-Idempotency-Key, external_reference
+  radar:v1:<siteId>:<orderId>, expiração de 30 min) ou preferência
+  Checkout Pro, sempre com o token do restaurante e o total do pedido
+  validado no servidor. Tentativa pendente do mesmo método é reaproveitada.
+- POST /api/payment/webhook: identifica o site (?siteId= na
+  notification_url ou transação conhecida), valida x-signature (HMAC do
+  manifesto oficial id/request-id/ts) com o segredo daquele site, consulta
+  GET /v1/payments/{id} com o token do restaurante, confere
+  external_reference e valor, e só então atualiza pedido/transação.
+  Assinatura inválida: 401, nada muda. Duplicado: idempotente.
+- Estados mapeados: pending/approved/rejected/cancelled/refunded/expired,
+  guardados no pedido (paymentStatus/paymentMethod/paymentId) e na transação.
+- Aprovado: pedido received -> accepted e baixa de estoque consolidada uma
+  única vez (helpers confirmOrderStock/returnOrderStock reaproveitados pelo
+  painel e pelo webhook, mesma fila anti-duplicado da V21.14.0).
+- Rejeitado/cancelado/expirado/estornado (pedido não concluído): devolve a
+  reserva uma única vez e cancela o pedido. Estorno de pedido concluído só
+  marca o pagamento como estornado.
+- Legado /api/payment/create desativado (503): não há mais cobrança na
+  conta da plataforma; MP_ACCESS_TOKEN não é mais lido.
+- /api/health: version V21.15.0 + payments {enabled, encryptionConfigured,
+  connectedSites} sem vazar valores. CORS liberado para os endpoints
+  públicos de pagamento (sites estáticos fora do domínio).
+- MP_API_BASE_URL só é aceita fora de produção (mock de testes); em
+  produção o token do restaurante só vai para api.mercadopago.com.
+
+SITE GERADO (app.js)
+- Carrinho ganha opções Pix/Cartão/WhatsApp, exibidas só quando o servidor
+  confirma que aquele site tem conta conectada; campo de e-mail para o Pix;
+  QR Code + Copia e Cola com botão copiar; acompanhamento automático do
+  status até aprovar/expirar; cartão redireciona ao Checkout Pro.
+- Funciona na prévia (fullDoc), no site publicado estático e na página
+  pública /site/:id (script do carrinho agora também é injetado nela).
+- Design original preservado: só estilos novos do bloco de pagamento,
+  usando as variáveis de cor do próprio site. style.css intocado.
+
+PAINEL DO ESTABELECIMENTO (admin.html/admin.js)
+- Seção "Pagamentos — Mercado Pago do estabelecimento": status, conectar
+  (token/segredo em campos de senha, nunca prefilled), desconectar, URL de
+  webhook para cadastrar na aplicação do restaurante.
+- Aba "Pagamentos" com histórico de transações; pedidos mostram o estado
+  do pagamento. Atualização automática de 15s inclui pagamentos.
+
+CONFIGURAÇÃO
+- Novas variáveis: PAYMENT_CREDENTIALS_KEY (obrigatória para pagamentos),
+  PUBLIC_BASE_URL (já existia). .env.example criado; render.yaml atualizado
+  (sai MP_ACCESS_TOKEN, entra PAYMENT_CREDENTIALS_KEY).
+- package.json/package-lock, VERSION.txt, UI, /api/health: V21.15.0.
+
+TESTES
+- Suíte anterior completa + test/payments.test.js com mock local da API do
+  Mercado Pago (sem rede/credenciais reais): conexão criptografada e nunca
+  exposta; Pix com token do site certo e total do servidor (preço
+  adulterado ignorado, 49,90 sem NaN); idempotência; webhook válido aprova
+  e baixa uma vez; duplicado ignorado; assinatura adulterada rejeitada;
+  rejeitado/expirado libera a reserva uma vez; site sem MP mantém fluxo
+  manual; histórico registrado; sem PAYMENT_CREDENTIALS_KEY nada é salvo.
+- O que só valida com credenciais reais de teste do MP: criação real de
+  Pix/preferência, entrega do webhook pelo Mercado Pago e aprovação no
+  sandbox. Nenhum teste com dinheiro real foi feito.
+
+ATUALIZAÇÃO
+- Configurar PAYMENT_CREDENTIALS_KEY no Render, subir a versão, conferir
+  /api/health = V21.15.0, republicar os sites publicados e conectar a
+  conta de cada restaurante primeiro com credenciais de teste.

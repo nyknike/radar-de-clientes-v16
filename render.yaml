@@ -23,7 +23,7 @@ services:
         sync: false
       - key: CLOUDFLARE_PAGES_PROJECT
         value: radar-clientes-sites
-      - key: MP_ACCESS_TOKEN
+      - key: PAYMENT_CREDENTIALS_KEY
         sync: false
       - key: PUBLIC_BASE_URL
         value: https://radar-de-clientes-v16.onrender.com
