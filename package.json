@@ -1,11 +1,11 @@
 {
   "name": "radar-de-clientes-backend",
-  "version": "21.17.0",
+  "version": "21.20.0",
   "private": true,
   "type": "module",
   "scripts": {
     "start": "node server.js",
-    "check": "node --check server.js && node --check app.js && node --check admin.js && node --check integrations.js && node --check config/integrations.js && node --check lib/site-builder.js && node --check lib/order-utils.js && node --check lib/payments.js && node --check lib/bookings.js && node --check lib/editor.js && node --check editor.js && node --check bookings.js && node --check payments.js && node --check site-builder.js && node --check order-utils.js",
+    "check": "node --check server.js && node --check app.js && node --check admin.js && node --check integrations.js && node --check config/integrations.js && node --check lib/site-builder.js && node --check lib/order-utils.js && node --check lib/payments.js && node --check lib/bookings.js && node --check lib/editor.js && node --check lib/publishing.js && node --check lib/leads.js && node --check editor.js && node --check publishing.js && node --check leads.js && node --check bookings.js && node --check payments.js && node --check site-builder.js && node --check order-utils.js && node --check lib/auth.js && node --check lib/reports.js && node --check auth.js && node --check reports.js",
     "test": "node --test"
   },
   "dependencies": {

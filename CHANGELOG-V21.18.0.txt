@@ -1,0 +1,81 @@
+CHANGELOG — V21.18.0 (Fase 5: Publicação e domínios)
+Base: V21.17.0 (59 testes). Design original preservado: style.css
+idêntico ao da V21.17.0 (conferido com cmp); nenhum CSS novo, só
+classes/padrões existentes reutilizados.
+
+AUDITORIA DO QUE JÁ EXISTIA (não reimplementado)
+- Registro público no servidor (publishedSites no estado persistido):
+  PUT /api/public-sites/:id grava platform+HTML; /site/:id serve o
+  shell e /api/site/:id entrega os dados; prévia pública usa o mesmo
+  registro.
+- Cloudflare Pages: POST /api/publish/cloudflare (admin) faz deploy de
+  TODOS os sites com HTML para um único projeto Pages via wrangler
+  (site/<id>/index.html), limite de 15 s por IP, tetos de 1000 sites e
+  20 MB; grava cloudflareUrl/cloudflarePublishedAt só no site pedido.
+  Health mostrava hosting=cloudflare-configured/manual e
+  domain=manual.
+- Domínio: campo livre platform.domain no editor (sem validação nem
+  unicidade) e POST /api/domain/connect respondendo 501/503 (stub).
+  Sem instruções DNS, sem verificação e sem roteamento por Host.
+
+NOVO
+- lib/publishing.js (+ cópia publishing.js na raiz, padrão de fallback
+  lib/ achatado): normalizeDomain (protocolo/caminho/porta removidos,
+  IDN→punycode, recusa IP/localhost/provedor/curinga), unicidade
+  www=raiz, dnsInstructions (raiz ALIAS/ANAME @ + CNAME www;
+  subdomínio CNAME) apontando para o host do Radar, isPrivateIp e
+  verifyDomain com DNS/HTTPS injetáveis: cadeia CNAME, aceite de
+  ALIAS/achatado por endereço, bloqueio anti-SSRF de IP
+  privado/loopback/link-local/reservado antes de conectar, HTTPS
+  fixado no IP validado (anti-rebinding), sem seguir redirect para
+  outro host, status pendente/propagando/ativo/erro.
+- Servidor: state.publishing por site (customDomain, status,
+  verificação, autoRepublish) no estado persistido — nenhum SQL novo;
+  carimbo de publicação (quando/como/versão do gerador/endereço,
+  histórico até 20) em publicar/demonstração/Cloudflare; prévia não
+  carimba. Deploy Cloudflare extraído para função reutilizável.
+- Endpoints admin: GET /api/admin/sites (painel), PUT
+  /api/admin/sites/:id/publish-settings (liga/desliga automática),
+  POST /api/admin/publish/batch (lote com resultado por site e um
+  deploy Cloudflare opcional), GET/PUT/DELETE
+  /api/admin/sites/:id/domain (validação+unicidade+instruções),
+  POST /api/admin/sites/:id/domain/verify (verificação com limite de
+  10 s por site, resultado gravado). POST /api/domain/connect deixou
+  de ser stub: cadastra de verdade sem presumir conexão ativa.
+- Roteamento por Host: GET / no domínio cadastrado (raiz ou www)
+  entrega o site do cliente com o id embutido (sem painel nem login);
+  GET /api/public/current-site idem; host desconhecido não recebe
+  site de outro cliente.
+- Interface: seção "Publicação e domínios" com lista de sites,
+  status, última publicação, domínio, Abrir/Republicar/Verificar/
+  Domínio-DNS, liga/desliga de republicação automática e botão de
+  lote; aba Publicar do editor com cadastro de domínio, registros
+  DNS, verificação, remoção e o mesmo liga/desliga. Salvamento
+  automático republica sozinho (espera de 4 s) só site já publicado
+  com a opção ligada.
+- /api/health ganha bloco publishing (versão do gerador, Cloudflare
+  configurada, sites publicados, domínios e ativos, automáticas
+  ligadas); integrations.domain padrão vira "guided-dns".
+- package.json/package-lock, VERSION.txt, UI, /api/health: V21.18.0.
+  npm run check inclui lib/publishing.js e publishing.js.
+
+LIMITES HONESTOS
+- Comprar domínio, criar DNS no provedor do cliente e adicionar o
+  domínio na hospedagem (Render) para o certificado HTTPS são passos
+  externos guiados; a verificação nunca marca "ativo" sem DNS+HTTPS.
+- Domínio personalizado aponta para o Radar porque a Cloudflare Pages
+  é um projeto único com todos os sites.
+- Unicidade de domínio é garantida no processo do servidor (mesma
+  fila das demais mutações); várias instâncias exigiriam trava no
+  banco, como já acontece com pedidos/estoque.
+
+TESTES
+- 13 novos em test/publishing.test.js (normalização/IDN/recusas;
+  unicidade www=raiz; instruções DNS raiz/www/subdomínio; verificação
+  mockada ativo/pendente/propagando/erro; SSRF bloqueado sem conectar
+  e redirect externo não seguido; carimbo/status; HTTP local: health,
+  painel, cadastro/conflito de domínio, roteamento por Host com
+  desconhecido sem vazar site, lote+automática com registro e preço
+  49,90 preservado, verificação real de domínio inexistente nunca
+  ativa, interface estrutural).
+- Suíte completa: 72/72 (59 anteriores + 13 novos).

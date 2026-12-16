@@ -9,6 +9,10 @@ const requiredModules = [
   "../lib/payments.js",
   "../lib/bookings.js",
   "../lib/editor.js",
+  "../lib/publishing.js",
+  "../lib/leads.js",
+  "../lib/auth.js",
+  "../lib/reports.js",
 ];
 
 test("todos os módulos importados pelo servidor existem no pacote", () => {
@@ -25,12 +29,16 @@ test("cópias de compatibilidade permanecem sincronizadas com os módulos canôn
   assert.equal(fs.readFileSync(new URL("../bookings.js", import.meta.url), "utf8"), fs.readFileSync(new URL("../lib/bookings.js", import.meta.url), "utf8"));
   assert.equal(fs.readFileSync(new URL("../editor.js", import.meta.url), "utf8"), fs.readFileSync(new URL("../lib/editor.js", import.meta.url), "utf8"));
   assert.equal(fs.readFileSync(new URL("../integrations.js", import.meta.url), "utf8"), fs.readFileSync(new URL("../config/integrations.js", import.meta.url), "utf8"));
+  assert.equal(fs.readFileSync(new URL("../publishing.js", import.meta.url), "utf8"), fs.readFileSync(new URL("../lib/publishing.js", import.meta.url), "utf8"));
+  assert.equal(fs.readFileSync(new URL("../leads.js", import.meta.url), "utf8"), fs.readFileSync(new URL("../lib/leads.js", import.meta.url), "utf8"));
+  assert.equal(fs.readFileSync(new URL("../auth.js", import.meta.url), "utf8"), fs.readFileSync(new URL("../lib/auth.js", import.meta.url), "utf8"));
+  assert.equal(fs.readFileSync(new URL("../reports.js", import.meta.url), "utf8"), fs.readFileSync(new URL("../lib/reports.js", import.meta.url), "utf8"));
 });
 
 test("pacote e configuração Render possuem comandos de execução", () => {
   const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   const render = fs.readFileSync(new URL("../render.yaml", import.meta.url), "utf8");
-  assert.equal(pkg.version, "21.17.0");
+  assert.equal(pkg.version, "21.20.0");
   assert.equal(pkg.scripts.start, "node server.js");
   assert.match(render, /buildCommand: npm install/);
   assert.match(render, /startCommand: npm start/);

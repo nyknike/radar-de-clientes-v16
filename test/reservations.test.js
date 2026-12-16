@@ -162,9 +162,9 @@ test("unidade: limites, janela e calendário do dia", () => {
   assert.equal(cal.summary.people, 6);
 });
 
-test("health V21.17.0 e configuração de horários/mesas", async () => {
+test("health V21.20.0 e configuração de horários/mesas", async () => {
   const health = await (await fetch(`${base}/api/health`)).json();
-  assert.equal(health.version, "V21.17.0");
+  assert.equal(health.version, "V21.20.0");
   for (const slot of [
     { date: D, time: "19:00", mode: "capacity", capacity: 4 },
     { date: D, time: "20:00", mode: "capacity", capacity: 4 },

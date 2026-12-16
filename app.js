@@ -2,14 +2,34 @@ const $=id=>document.getElementById(id);
 // V21.14.0: autenticação administrativa por sessão HttpOnly (senha informada uma vez).
 const RADAR_AUTH_KEY="radarAdminTokenSessionV216";
 const radarOriginalFetch=window.fetch.bind(window);
-const radarProtectedPath=path=>/^\/api\/(state(?:$|\?)|demo\/[^/]+(?:$|\?)|public-sites\/|publish\/cloudflare|domain\/connect|ai\/(site-edit|site-create|generate-image|test)|integrations\/test|admin\/)/.test(path);
+const radarProtectedPath=path=>/^\/api\/(state(?:$|\?)|demo\/[^/]+(?:$|\?)|public-sites\/|publish\/cloudflare|domain\/connect|ai\/(site-edit|site-create|generate-image|test)|integrations\/test|admin\/|auth\/(me|change-password))/.test(path);
 let radarLoginPromise=null;
+function radarAskCredentials(){
+  // V21.20.0: login por usuário/senha (campo de senha de verdade) ou pelo
+  // segredo administrativo do dono, enquanto ele estiver ativado.
+  return new Promise(resolve=>{
+    const dialog=document.createElement("dialog");
+    dialog.innerHTML=`<form method="dialog" style="min-width:min(92vw,360px)"><h2 style="margin-top:0">Acesso administrativo do Radar</h2><p>Entre com seu usuário e senha. Se ainda não tem usuário, deixe o usuário vazio e informe o segredo administrativo (dono) no campo de senha.</p><label style="display:block;margin:10px 0">Usuário ou e-mail<input id="radarLoginUser" autocomplete="username" style="width:100%;padding:10px;margin-top:4px"></label><label style="display:block;margin:10px 0">Senha ou segredo administrativo<input id="radarLoginPassword" type="password" autocomplete="current-password" style="width:100%;padding:10px;margin-top:4px"></label><div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button type="button" id="radarLoginCancel">Cancelar</button><button type="submit" id="radarLoginSubmit">Entrar</button></div></form>`;
+    document.body.appendChild(dialog);
+    const finish=value=>{dialog.close();dialog.remove();resolve(value)};
+    dialog.querySelector("#radarLoginCancel").addEventListener("click",()=>finish(null));
+    dialog.addEventListener("cancel",()=>finish(null));
+    dialog.querySelector("form").addEventListener("submit",event=>{
+      event.preventDefault();
+      const username=dialog.querySelector("#radarLoginUser").value.trim();
+      const password=dialog.querySelector("#radarLoginPassword").value;
+      finish(username?{username,password}:{secret:password.trim()});
+    });
+    if(typeof dialog.showModal==="function")dialog.showModal();else dialog.setAttribute("open","");
+    dialog.querySelector("#radarLoginUser").focus();
+  });
+}
 async function radarCreateAdminSession(){
   if(radarLoginPromise)return radarLoginPromise;
   radarLoginPromise=(async()=>{
-    const secret=prompt("Acesso administrativo do Radar\nInforme ADMIN_PANEL_SECRET uma vez para liberar o painel nesta sessão.");
-    if(!secret)return false;
-    const response=await radarOriginalFetch("/api/admin/session",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({secret:secret.trim()})});
+    const credentials=await radarAskCredentials();
+    if(!credentials||(!credentials.password&&!credentials.secret))return false;
+    const response=await radarOriginalFetch("/api/auth/login",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(credentials)});
     if(!response.ok){const data=await response.json().catch(()=>({}));alert(data.error||"Não foi possível iniciar a sessão administrativa.");return false;}
     return true;
   })().finally(()=>{radarLoginPromise=null});
@@ -188,7 +208,7 @@ function render(){let a=results;if(filter==="website")a=a.filter(x=>!x.website);
 function phoneDigits(v){return String(v||"").replace(/\D/g,"")}
 function marketingMessage(b){const type=labels[b.type]||"negócio",op=[];if(!b.website)op.push("um site/plataforma própria");if(["restaurant","pizza","fast_food","cafe","bakery"].includes(b.type))op.push("um cardápio digital");if(["barber","salon","pet","gym","clinic","hotel","car_repair"].includes(b.type))op.push("uma estrutura de agendamento");if(!b.instagram)op.push("uma presença visual mais organizada");const focus=op.length?op.slice(0,2).join(" e "):"uma presença digital mais completa";return `Olá! Tudo bem? Encontrei a ${b.name} enquanto pesquisava ${type.toLowerCase()}s da região. Fiz uma análise inicial dos dados públicos e identifiquei uma oportunidade de melhorar ${focus}. Estou trabalhando com soluções digitais para negócios locais e gostaria de mostrar uma ideia personalizada para vocês. Posso apresentar?`}
 function openMarketing(id){const b=results.find(x=>String(x.id)===String(id));if(!b)return;if(!b.whatsapp&&!b.phone){alert("Não encontrei um telefone/WhatsApp público para esta empresa.");return}const number=phoneDigits(b.whatsapp||b.phone);if(!number){alert("O telefone encontrado não parece válido para abrir uma conversa.");return}const a=analyze(b),facts=a.notes,old=document.querySelector(".marketing-modal");if(old)old.remove();const m=document.createElement("div");m.className="marketing-modal";m.innerHTML=`<div class="marketing-box"><button class="close" type="button">×</button><h2>💬 Confirmar conversa</h2><p><b>${esc(b.name)}</b> · ${esc(labels[b.type]||"Negócio")} · ${b.distance.toFixed(1)} km</p><div class="marketing-facts"><b>🔎 Análise do Radar</b><ul>${facts.slice(0,5).map(x=>`<li>${esc(x)}</li>`).join("")}</ul><small>São sinais baseados em dados públicos. Revise antes de enviar.</small></div><label>Mensagem de abordagem<textarea id="marketingText">${esc(marketingMessage(b))}</textarea></label><div class="actions"><button type="button" class="secondary cancel">Cancelar</button><button type="button" class="primary send">💬 Abrir WhatsApp</button></div></div>`;document.body.appendChild(m);m.querySelector(".close").onclick=()=>m.remove();m.querySelector(".cancel").onclick=()=>m.remove();m.querySelector(".send").onclick=()=>{const msg=m.querySelector("#marketingText").value.trim();window.open(`https://wa.me/${number}?text=${encodeURIComponent(msg)}`,"_blank","noopener");const sale=sales.find(z=>z.name===b.name);if(sale)advanceSale(sale.id,"demo",{approachPreparedAt:new Date().toISOString(),approachMessage:msg});m.remove()}}
-function card(b){const a=analyze(b),cls={Alta:"b-hi",Média:"b-mid",Baixa:"b-lo"}[a.level],fr=b.fresh?`<span class="badge ${b.fresh.years<=2?"b-ok":"b-warn"}">${b.fresh.confirmed?"Confirmado":"Editado"} em ${b.fresh.date.toLocaleDateString("pt-BR")}</span>`:"";return`<article class="card"><div class="card-title"><div><h3>${esc(b.name)}</h3><span class="chip">${esc(labels[b.type])}</span> <span class="chip">${b.distance.toFixed(1)} km</span></div></div><div style="margin-top:8px">${fr}<span class="badge ${cls}">Oportunidade ${a.level}</span></div><div class="meta">📞 ${esc(b.phone)}<br>💬 ${b.whatsapp?esc(b.whatsapp):"Não encontrado"}<br>📷 ${b.instagram?esc(b.instagram):"Não encontrado"}<br>📍 ${esc(b.address||"Endereço não cadastrado")}</div><div class="links"><a href="tel:${esc(b.phone)}">Ligar</a><button data-copy="${esc(b.phone)}">Copiar telefone</button>${b.whatsapp?`<a href="${esc(wa(b.whatsapp))}" target="_blank" rel="noopener">WhatsApp</a>`:""}${b.instagram?`<a href="${esc(ig(b.instagram))}" target="_blank" rel="noopener">Instagram</a>`:""}${b.website?`<a href="${esc(b.website)}" target="_blank" rel="noopener">Site</a>`:""}</div><div class="analysis"><b>🎨 Análise de presença/design</b><ul>${a.notes.map(x=>`<li>${esc(x)}</li>`).join("")}</ul><small>O Radar não substitui sua conferência manual do perfil/site.</small></div><div class="prospect-actions"><button class="whatsapp-cta" data-marketing="${b.id}">💬 Confirmar e conversar</button><button class="create-project-btn" data-id="${b.id}">➕ Criar projeto</button><button class="ai-site-cta" data-ai-site="${b.id}">✨ Criar site com IA</button></div></article>`}
+function card(b){const a=analyze(b),cls={Alta:"b-hi",Média:"b-mid",Baixa:"b-lo"}[a.level],fr=b.fresh?`<span class="badge ${b.fresh.years<=2?"b-ok":"b-warn"}">${b.fresh.confirmed?"Confirmado":"Editado"} em ${b.fresh.date.toLocaleDateString("pt-BR")}</span>`:"";return`<article class="card"><div class="card-title"><div><h3>${esc(b.name)}</h3><span class="chip">${esc(labels[b.type])}</span> <span class="chip">${b.distance.toFixed(1)} km</span></div></div><div style="margin-top:8px">${fr}<span class="badge ${cls}">Oportunidade ${a.level}</span></div><div class="meta">📞 ${esc(b.phone)}<br>💬 ${b.whatsapp?esc(b.whatsapp):"Não encontrado"}<br>📷 ${b.instagram?esc(b.instagram):"Não encontrado"}<br>📍 ${esc(b.address||"Endereço não cadastrado")}</div><div class="links"><a href="tel:${esc(b.phone)}">Ligar</a><button data-copy="${esc(b.phone)}">Copiar telefone</button>${b.whatsapp?`<a href="${esc(wa(b.whatsapp))}" target="_blank" rel="noopener">WhatsApp</a>`:""}${b.instagram?`<a href="${esc(ig(b.instagram))}" target="_blank" rel="noopener">Instagram</a>`:""}${b.website?`<a href="${esc(b.website)}" target="_blank" rel="noopener">Site</a>`:""}</div><div class="analysis"><b>🎨 Análise de presença/design</b><ul>${a.notes.map(x=>`<li>${esc(x)}</li>`).join("")}</ul><small>O Radar não substitui sua conferência manual do perfil/site.</small></div><div class="prospect-actions"><button class="whatsapp-cta" data-marketing="${b.id}">💬 Confirmar e conversar</button><button class="create-project-btn" data-id="${b.id}">➕ Criar projeto</button><button class="ai-site-cta" data-ai-site="${b.id}">✨ Criar site com IA</button><button data-save-lead="${b.id}">🎯 Salvar como lead</button></div></article>`}
 /* ---------- Modelo de plataforma ---------- */
 const defaultSections=()=>Object.keys(SECTIONS).map(k=>({k,on:true}));
 function sectionsForLevel(level){const base={essential:["about","items","contact"],professional:["about","items","gallery","reviews","contact","location"],complete:Object.keys(SECTIONS)};const allowed=base[level]||base.professional;return Object.keys(SECTIONS).map(k=>({k,on:allowed.includes(k)}))}
@@ -223,11 +243,11 @@ async function persistServerState(){
   serverPersistQueue=pending.then(()=>undefined,()=>undefined);
   return pending;
 }
-async function publishPublicRegistry(p){
+async function publishPublicRegistry(p,trigger="manual"){
   if(!p?.id)return false;
   try{
     const clean=norm(JSON.parse(JSON.stringify(p)));
-     const r=await fetch(`/api/public-sites/${encodeURIComponent(String(p.id))}`,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({platform:clean,html:fullDoc(clean)})});
+     const r=await fetch(`/api/public-sites/${encodeURIComponent(String(p.id))}`,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({platform:clean,html:fullDoc(clean),trigger})});
     if(!r.ok)return false;
     const check=await fetch(`/api/site/${encodeURIComponent(String(p.id))}`,{cache:"no-store"});
     const d=await check.json().catch(()=>({}));
@@ -282,7 +302,7 @@ async function syncServerState(){
     }
     localStorage.setItem(SALES_KEY,JSON.stringify(sales));
     localStorage.setItem(KEY,JSON.stringify(platforms));
-    serverSyncReady=true;renderPlatforms();renderServiceCentral();renderSalesPipeline();
+    serverSyncReady=true;renderPlatforms();renderServiceCentral();renderSalesPipeline();if(typeof loadPublishingPanel==="function"&&!window.__RADAR_CUSTOM_SITE_ID__)loadPublishingPanel();if(typeof loadLeads==="function"&&!window.__RADAR_CUSTOM_SITE_ID__)loadLeads();if(typeof loadCentral==="function"&&!window.__RADAR_CUSTOM_SITE_ID__)loadCentral();
     return true;
   }catch(e){serverSyncReady=false;console.warn("Sincronização do Radar:",e.message);return false}
 }
@@ -315,9 +335,9 @@ function guidedAction(s){
 function renderSalesPipeline(){
  const mount=$("salesPipeline");if(!mount)return;
  const current=sales.slice().sort((a,b)=>new Date(b.updatedAt||b.createdAt)-new Date(a.updatedAt||a.createdAt))[0];
- if(!current){mount.innerHTML=`<div class="guided-head"><span class="eyebrow-ui">ASSISTENTE COMERCIAL V21.17.0</span><h2>🚀 Vamos encontrar seu próximo cliente</h2><p>O Radar escolhe uma empresa próxima com bons sinais comerciais, analisa a oportunidade e conduz você por uma etapa de cada vez.</p><button class="primary guided-start" data-guided="start">▶ Começar passo a passo</button><p class="guided-foot">Se ainda não houver resultados, o Radar usará a localização/categoria acima para pesquisar primeiro.</p></div>`;return}
+ if(!current){mount.innerHTML=`<div class="guided-head"><span class="eyebrow-ui">ASSISTENTE COMERCIAL V21.20.0</span><h2>🚀 Vamos encontrar seu próximo cliente</h2><p>O Radar escolhe uma empresa próxima com bons sinais comerciais, analisa a oportunidade e conduz você por uma etapa de cada vez.</p><button class="primary guided-start" data-guided="start">▶ Começar passo a passo</button><p class="guided-foot">Se ainda não houver resultados, o Radar usará a localização/categoria acima para pesquisar primeiro.</p></div>`;return}
  const idx=stageIndex(current.stage),stage=SALES_STAGES[idx],a=current.analysis||{},notes=(a.notes||[]).slice(0,4);
- mount.innerHTML=`<div class="guided-head"><div class="guided-top"><div><span class="eyebrow-ui">ASSISTENTE COMERCIAL V21.17.0</span><h2>🚀 Seu próximo passo</h2></div><button class="secondary" data-guided="start">＋ Novo cliente</button></div><div class="guided-progress"><span>Etapa ${idx+1} de ${SALES_STAGES.length}</span><div><i style="width:${Math.round((idx+1)/SALES_STAGES.length*100)}%"></i></div></div><article class="guided-step"><span class="guided-icon">${stage.icon}</span><div class="guided-main"><small>ETAPA ATUAL</small><h3>${esc(stage.label)}</h3><h4>${esc(current.name)}</h4><p>${guidedDescription(current.stage)}</p>${current.stage==="analyze"?`<div class="guided-facts"><b>Oportunidade: ${esc(a.level||"Em análise")} ${a.score!==undefined?`· ${a.score}/4`:""}</b><ul>${notes.map(n=>`<li>${esc(n)}</li>`).join("")}</ul></div>`:""}${current.stage==="preview"?`<div class="guided-facts"><b>Estado da demonstração</b><p>Enviada: ${current.demoSentAt?new Date(current.demoSentAt).toLocaleString("pt-BR"):"não registrado"}<br>Visualizada: ${current.demoViewedAt?new Date(current.demoViewedAt).toLocaleString("pt-BR"):"ainda não"}<br>Aprovada: ${current.approvedAt?new Date(current.approvedAt).toLocaleString("pt-BR"):"aguardando cliente"}</p></div>`:""}<div class="guided-actions">${guidedAction(current)}</div><small class="guided-note">${serverSyncReady?"Cadastro sincronizado com o servidor.":"Salvando localmente e tentando sincronizar com o servidor."}</small></div></article><div class="guided-bottom"><b>Cliente acompanhado</b><span>${esc(labels[current.type]||"Negócio")} · ${esc(current.service||"Serviço ainda não escolhido")}</span><button class="secondary" data-guided="details" data-sale="${esc(current.id)}">Ver cadastro e histórico</button>${sales.length>1?`<label>Outro cliente<select id="guidedClientSelect">${sales.map(s=>`<option value="${esc(s.id)}" ${s.id===current.id?"selected":""}>${esc(s.name)} — ${esc(SALES_STAGES[stageIndex(s.stage)].label)}</option>`).join("")}</select></label>`:""}</div></div>`;
+ mount.innerHTML=`<div class="guided-head"><div class="guided-top"><div><span class="eyebrow-ui">ASSISTENTE COMERCIAL V21.20.0</span><h2>🚀 Seu próximo passo</h2></div><button class="secondary" data-guided="start">＋ Novo cliente</button></div><div class="guided-progress"><span>Etapa ${idx+1} de ${SALES_STAGES.length}</span><div><i style="width:${Math.round((idx+1)/SALES_STAGES.length*100)}%"></i></div></div><article class="guided-step"><span class="guided-icon">${stage.icon}</span><div class="guided-main"><small>ETAPA ATUAL</small><h3>${esc(stage.label)}</h3><h4>${esc(current.name)}</h4><p>${guidedDescription(current.stage)}</p>${current.stage==="analyze"?`<div class="guided-facts"><b>Oportunidade: ${esc(a.level||"Em análise")} ${a.score!==undefined?`· ${a.score}/4`:""}</b><ul>${notes.map(n=>`<li>${esc(n)}</li>`).join("")}</ul></div>`:""}${current.stage==="preview"?`<div class="guided-facts"><b>Estado da demonstração</b><p>Enviada: ${current.demoSentAt?new Date(current.demoSentAt).toLocaleString("pt-BR"):"não registrado"}<br>Visualizada: ${current.demoViewedAt?new Date(current.demoViewedAt).toLocaleString("pt-BR"):"ainda não"}<br>Aprovada: ${current.approvedAt?new Date(current.approvedAt).toLocaleString("pt-BR"):"aguardando cliente"}</p></div>`:""}<div class="guided-actions">${guidedAction(current)}</div><small class="guided-note">${serverSyncReady?"Cadastro sincronizado com o servidor.":"Salvando localmente e tentando sincronizar com o servidor."}</small></div></article><div class="guided-bottom"><b>Cliente acompanhado</b><span>${esc(labels[current.type]||"Negócio")} · ${esc(current.service||"Serviço ainda não escolhido")}</span><button class="secondary" data-guided="details" data-sale="${esc(current.id)}">Ver cadastro e histórico</button>${sales.length>1?`<label>Outro cliente<select id="guidedClientSelect">${sales.map(s=>`<option value="${esc(s.id)}" ${s.id===current.id?"selected":""}>${esc(s.name)} — ${esc(SALES_STAGES[stageIndex(s.stage)].label)}</option>`).join("")}</select></label>`:""}</div></div>`;
  const sel=mount.querySelector("#guidedClientSelect");if(sel)sel.onchange=()=>{const s=sales.find(x=>x.id===sel.value);if(s){sales=[...sales.filter(x=>x.id!==s.id),s];renderSalesPipeline()}};
 }
 function guidedDescription(id){return ({find:"Vou procurar empresas próximas e priorizar sinais de oportunidade comercial.",analyze:"Revise os sinais encontrados e confirme se faz sentido abordar esta empresa.",approach:"O Radar prepara uma mensagem personalizada. Você revisa antes de abrir o WhatsApp.",demo:"Crie e revise uma demonstração personalizada antes de enviá-la ao cliente.",preview:"A demonstração foi compartilhada. O Radar registra visita e aprovação explícita quando o cliente interage com a página.",approved:"A aprovação do cliente foi registrada. Confira o escopo antes de seguir para pagamento.",paid:"O estado do pagamento está no cadastro comercial. A confirmação automática real será integrada na próxima fase.",production:"O projeto está registrado para produção; publicação automática ainda não foi ativada.",published:"O site está registrado como publicado. A conexão real de hospedagem será integrada na próxima fase.",domain:"A conexão de domínio será tratada na fase de publicação e infraestrutura.",maintenance:"O cliente está na etapa de manutenção; os testes automáticos serão adicionados na próxima fase.",renewal:"A renovação fica registrada para acompanhamento comercial."})[id]||"Continue o processo comercial."}
@@ -438,7 +458,10 @@ const fullDoc=function(p){
  +'<form id="cancelReservationForm" class="booking-form-public" style="margin-top:18px"><label class="booking-field"><span>Código da reserva</span><input name="id" required placeholder="Código recebido na confirmação"></label><label class="booking-field"><span>Token da reserva</span><input name="cancellationToken" required placeholder="Token recebido na confirmação"></label><button class="booking-submit" type="submit">Cancelar reserva</button><div class="booking-status" id="cancelStatus" role="status"></div></form></section></div></div>':'';
  const script='<script>(function(){var siteId='+siteId+',isBooking='+(hasBooking?'true':'false')+',isReservation='+(isReservation?'true':'false')+',waNumber='+waNum+';if(new URLSearchParams(location.search).get("agendamento")==="1"&&isBooking){var s=document.querySelector(".site"),d=document.getElementById("bookingDialog");if(s)s.style.display="none";if(d)d.classList.add("open");}function go(msg){var n=String(waNumber||"").replace(/\\D/g,"");if(n.length===10||n.length===11)n="55"+n;if(!n){alert("WhatsApp do estabelecimento não está cadastrado.");return}location.href="https://wa.me/"+n+"?text="+encodeURIComponent(msg)}document.addEventListener("click",function(e){var open=e.target.closest("[data-open-booking]");if(open){var d=document.getElementById("bookingDialog");if(d){e.preventDefault();d.classList.add("open");d.scrollTop=0;document.body.style.overflow="hidden";var first=d.querySelector("input,select,textarea");if(first)first.focus({preventScroll:true})}return}if(e.target.closest("[data-close-booking]")){if(new URLSearchParams(location.search).get("agendamento")=="1"){location.href=location.pathname;return}var d=document.getElementById("bookingDialog");if(d)d.classList.remove("open");document.body.style.overflow="";return}var b=e.target.closest("[data-item]");if(b)go("Olá! Gostaria de pedir: "+b.getAttribute("data-item")+". Negócio: '+name+'. ")});document.addEventListener("keydown",function(e){if(e.key!=="Escape")return;var d=document.getElementById("bookingDialog");if(d&&d.classList.contains("open")&&new URLSearchParams(location.search).get("agendamento")!=="1"){d.classList.remove("open");document.body.style.overflow=""}});var RADAR_API="https://radar-de-clientes-v16.onrender.com";var form=document.getElementById("publicBookingForm");var availableSlots=[];async function refreshAvailability(){if(!form||!isReservation)return;var dateEl=form.elements.date,peopleEl=form.elements.people,timeEl=form.elements.time,wrap=document.getElementById("tableChoiceWrap"),tableEl=form.elements.tableId;if(!dateEl||!dateEl.value)return;try{var u=new URLSearchParams({siteId:siteId,date:dateEl.value,people:String((peopleEl&&peopleEl.value)||2)});var r=await fetch(RADAR_API+"/api/public/booking-availability?"+u.toString(),{cache:"no-store"}),d=await r.json();if(!r.ok)throw new Error(d.error||"Falha ao consultar horários");availableSlots=d.slots||[];timeEl.innerHTML="<option value=\\"\\">"+(availableSlots.length?"Selecione um horário disponível":"Não há horários disponíveis nesta data")+"</option>"+availableSlots.map(function(x){return "<option value=\\""+x.time+"\\">"+x.time+(x.mode==="capacity"?" · "+x.remaining+" lugares restantes":" · "+x.tables.length+" mesas disponíveis")+"</option>"}).join("");timeEl.disabled=!availableSlots.length;if(wrap)wrap.hidden=true;if(tableEl){tableEl.required=false;tableEl.innerHTML="<option value=\\"\\">Selecione uma mesa</option>"}}catch(err){availableSlots=[]}}if(form&&isReservation){form.elements.date.addEventListener("change",refreshAvailability);if(form.elements.people)form.elements.people.addEventListener("change",refreshAvailability);form.elements.time.addEventListener("change",function(){var slot=availableSlots.find(function(x){return x.time===form.elements.time.value}),wrap=document.getElementById("tableChoiceWrap"),tableEl=form.elements.tableId;if(wrap)wrap.hidden=!(slot&&slot.mode==="tables");if(tableEl){tableEl.required=!!(slot&&slot.mode==="tables");tableEl.innerHTML="<option value=\\"\\">Selecione uma mesa</option>"+(slot&&slot.mode==="tables"?slot.tables.map(function(t){return "<option value=\\""+t.id+"\\">"+t.label+" · "+t.seats+" lugares</option>"}).join(""):"")}})}if(form)form.addEventListener("submit",async function(e){e.preventDefault();var btn=form.querySelector("button[type=submit]"),status=document.getElementById("bookingStatus"),fd=new FormData(form),slot=availableSlots.find(function(x){return x.time===fd.get("time")}),payload={siteId:siteId,name:fd.get("name"),contact:fd.get("contact"),email:fd.get("email"),date:fd.get("date"),time:fd.get("time"),people:fd.get("people"),mode:slot?slot.mode:"capacity",tableId:slot&&slot.mode==="tables"?fd.get("tableId"):null,dietaryRestrictions:fd.get("dietaryRestrictions"),service:fd.get("service"),professional:fd.get("professional"),birthday:fd.get("birthday"),notes:fd.get("notes"),kind:isReservation?"reservation":"booking"};if(isReservation&&availableSlots.length&&!slot){status.classList.add("show");status.textContent="Escolha um horário disponível atualizado antes de continuar.";return}if(slot&&slot.mode==="tables"&&!fd.get("tableId")){status.classList.add("show");status.textContent="Selecione uma mesa disponível.";return}btn.disabled=true;btn.textContent="Enviando…";status.classList.add("show");status.textContent="Enviando sua solicitação…";try{var r=await fetch("https://radar-de-clientes-v16.onrender.com/api/intake/reservations",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)}),d=await r.json();if(!r.ok)throw new Error(d.error||"Não foi possível enviar agora.");var rv=d.reservation||{};status.innerHTML=rv.cancellationToken?("Reserva <b>CONFIRMADA</b> para "+(rv.date||payload.date)+" às "+String(rv.time||payload.time).slice(0,5)+".<br>Código: <b>"+(rv.id||d.id||"")+"</b><br><b>Guarde o token para cancelar ou remarcar:</b><br><code>"+rv.cancellationToken+"</code>"):"Solicitação enviada! Ela está pendente e só estará confirmada quando o estabelecimento responder.";btn.textContent=rv.cancellationToken?"Reserva confirmada":"Solicitação enviada"}catch(err){status.textContent="Não foi possível registrar a solicitação neste momento. Tente novamente ou entre em contato pelo WhatsApp.";btn.disabled=false;btn.textContent="Tentar novamente"}});var rsForm=document.getElementById("rescheduleReservationForm");if(rsForm)rsForm.addEventListener("submit",async function(e){e.preventDefault();var f=e.currentTarget,b=f.querySelector("button"),st=document.getElementById("rescheduleStatus"),fd=new FormData(f);b.disabled=true;st.classList.add("show");st.textContent="Remarcando…";try{var r=await fetch(RADAR_API+"/api/public/reservations/reschedule",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:fd.get("id"),cancellationToken:fd.get("cancellationToken"),date:fd.get("date"),time:fd.get("time"),people:fd.get("people"),tableId:fd.get("tableId")||null})}),d=await r.json();if(!r.ok)throw new Error(d.error||"Não foi possível remarcar.");st.textContent=d.message+" Novo horário: "+d.reservation.date+" às "+String(d.reservation.time).slice(0,5)+".";b.disabled=false}catch(err){st.textContent=err.message;b.disabled=false}});var cancelForm=document.getElementById("cancelReservationForm");if(cancelForm)cancelForm.addEventListener("submit",async function(e){e.preventDefault();var f=e.currentTarget,b=f.querySelector("button"),st=document.getElementById("cancelStatus"),fd=new FormData(f);b.disabled=true;st.classList.add("show");st.textContent="Cancelando…";try{var r=await fetch(RADAR_API+"/api/public/reservations/cancel",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:fd.get("id"),cancellationToken:fd.get("cancellationToken")})}),d=await r.json();if(!r.ok)throw new Error(d.error||"Não foi possível cancelar.");st.textContent=d.message;f.reset()}catch(err){st.textContent=err.message;b.disabled=false}});document.addEventListener("submit",function(e){var f=e.target;if(!f.matches("form")||f.id==="publicBookingForm"||f.id==="rescheduleReservationForm"||f.id==="cancelReservationForm")return;e.preventDefault();var fd=new FormData(f),pairs=[];fd.forEach(function(v,k){if(v)pairs.push(k+": "+v)});go("Olá! Gostaria de solicitar atendimento para '+name+'.\\n"+pairs.join("\\n"))})})();<'+'/script>';
  const cartScript=cartScriptTag(p);
- return '<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="'+esc(p.description||p.name)+'"><meta property="og:title" content="'+esc(p.title||p.name)+'"><meta property="og:description" content="'+esc(p.description||"")+'"><title>'+esc(p.title||p.name)+'</title><style>'+siteCSS(p)+'</style></head><body>'+siteHTML(p)+bookingDialog+script+cartScript+'</body></html>';
+ // V21.20.0: visita agregada por site/dia. Sem cookie, sem identificar a
+ // pessoa; o servidor conta no máximo 1 por origem a cada 30 segundos.
+ const visitScript='<script>(function(){try{var body=JSON.stringify({siteId:'+JSON.stringify(String(p.id||""))+'});var url="https://radar-de-clientes-v16.onrender.com/api/public/site-visit";if(navigator.sendBeacon){navigator.sendBeacon(url,new Blob([body],{type:"application/json"}))}else{fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:body,keepalive:true,credentials:"omit"}).catch(function(){})}}catch(e){}})();</'+'script>';
+ return '<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="'+esc(p.description||p.name)+'"><meta property="og:title" content="'+esc(p.title||p.name)+'"><meta property="og:description" content="'+esc(p.description||"")+'"><title>'+esc(p.title||p.name)+'</title><style>'+siteCSS(p)+'</style></head><body>'+siteHTML(p)+bookingDialog+script+cartScript+visitScript+'</body></html>';
 };
 
 /* ---------- V14.2 Central de Serviços ---------- */
@@ -490,8 +513,8 @@ function demoLinkFor(p){
 }
 function publicLinkFor(p){ return publicSiteLinkFor(p); }
 function admHeader(){const demo=demoLinkFor(ed);const pub=publicLinkFor(ed);return `<div class="adm-top"><div><span class="eyebrow-ui">🔐 ADM V9</span><strong>${esc(ed.name)}</strong><small>Edite e publique o site do cliente.</small></div><div class="adm-links"><button type="button" class="primary" data-act="open-local-preview">👁️ Abrir prévia</button>${demo?`<button type="button" data-act="open-public-demo">🌐 Abrir demonstração pública</button><button type="button" data-act="send-demo">📨 Enviar ao cliente</button>`:`<button type="button" data-act="open-public-site">🌐 Abrir site público</button>`}<button type="button" data-act="copy-public">📋 Copiar ${demo?"link da demonstração":"link público"}</button></div></div>`}
-function renderTab(){const tabMap={dados:tabDados,manual:tabManual,ia:tabIA,funcoes:tabFuncoes,conteudo:tabConteudo,design:tabDesign,previa:tabPrevia,historico:tabHistorico,final:tabFinal};const nav=[["previa","Prévia"],["dados","Informações"],["manual","Edição manual"],["ia","IA e conteúdo"],["conteudo","Seções"],["design","Estilo visual"],["funcoes","Funções"],["historico","Histórico"],["final","Publicar"]];$("tabs").innerHTML=nav.map(([k,v])=>`<button type="button" data-act="tab" data-v="${k}" class="${k===tab?"active":""}"><span>${({previa:"▣",dados:"Aa",manual:"✥",ia:"✦",conteudo:"▦",design:"◈",funcoes:"⚙",historico:"↺",final:"↗"})[k]}</span>${v}</button>`).join("");$("edBody").innerHTML=(edMode==="adm"&&!editorMode?admHeader():"")+(tabMap[tab]||tabDados)();if(tab==="previa")drawFrame();drawLivePreview()}
-function tabDados(){return`<div class="creator-intro"><div><span class="eyebrow-ui">CRIADOR V21.17.0</span><h3>Monte o site de ${esc(ed.name||"seu negócio")}</h3><p>O Radar gera uma primeira versão visual e conteúdo sugerido. Confirme tudo antes de publicar.</p></div><button type="button" class="primary" data-act="auto">✨ Gerar automaticamente</button></div><section class="editor-group"><h4>1. Nível do site</h4><div class="level-grid">${Object.entries(LEVELS).map(([k,v])=>`<label class="level-card ${ed.level===k?"selected":""}"><input type="radio" name="site-level" data-p="level" value="${k}" ${ed.level===k?"checked":""}><strong>${v.name}</strong><span>${v.desc}</span></label>`).join("")}</div></section><section class="editor-group"><h4>2. Informações do negócio</h4><div class="admin-grid">${sel("type","Tipo",Object.entries(labels))}${inp("name","Nome")}${inp("title","Título principal")}${inp("phone","Telefone")}${inp("whatsapp","WhatsApp")}${inp("instagram","Instagram")}</div>${inp("address","Endereço")}<label>Descrição<textarea data-p="description" rows="3">${esc(ed.description||"")}</textarea></label></section>`}
+function renderTab(){const tabMap={dados:tabDados,manual:tabManual,ia:tabIA,funcoes:tabFuncoes,conteudo:tabConteudo,design:tabDesign,previa:tabPrevia,historico:tabHistorico,final:tabFinal};const nav=[["previa","Prévia"],["dados","Informações"],["manual","Edição manual"],["ia","IA e conteúdo"],["conteudo","Seções"],["design","Estilo visual"],["funcoes","Funções"],["historico","Histórico"],["final","Publicar"]];$("tabs").innerHTML=nav.map(([k,v])=>`<button type="button" data-act="tab" data-v="${k}" class="${k===tab?"active":""}"><span>${({previa:"▣",dados:"Aa",manual:"✥",ia:"✦",conteudo:"▦",design:"◈",funcoes:"⚙",historico:"↺",final:"↗"})[k]}</span>${v}</button>`).join("");$("edBody").innerHTML=(edMode==="adm"&&!editorMode?admHeader():"")+(tabMap[tab]||tabDados)();if(tab==="previa")drawFrame();if(tab==="final"&&typeof loadDomainPanel==="function")loadDomainPanel();drawLivePreview()}
+function tabDados(){return`<div class="creator-intro"><div><span class="eyebrow-ui">CRIADOR V21.20.0</span><h3>Monte o site de ${esc(ed.name||"seu negócio")}</h3><p>O Radar gera uma primeira versão visual e conteúdo sugerido. Confirme tudo antes de publicar.</p></div><button type="button" class="primary" data-act="auto">✨ Gerar automaticamente</button></div><section class="editor-group"><h4>1. Nível do site</h4><div class="level-grid">${Object.entries(LEVELS).map(([k,v])=>`<label class="level-card ${ed.level===k?"selected":""}"><input type="radio" name="site-level" data-p="level" value="${k}" ${ed.level===k?"checked":""}><strong>${v.name}</strong><span>${v.desc}</span></label>`).join("")}</div></section><section class="editor-group"><h4>2. Informações do negócio</h4><div class="admin-grid">${sel("type","Tipo",Object.entries(labels))}${inp("name","Nome")}${inp("title","Título principal")}${inp("phone","Telefone")}${inp("whatsapp","WhatsApp")}${inp("instagram","Instagram")}</div>${inp("address","Endereço")}<label>Descrição<textarea data-p="description" rows="3">${esc(ed.description||"")}</textarea></label></section>`}
 function tabManual(){
  const sections=Array.isArray(ed.sections)?ed.sections:[];
  const range=(key,label,min,max,step=1,unit='px')=>`<label class="manual-range">${label}<output>${Number(ed[key]||0)}${unit}</output><input type="range" min="${min}" max="${max}" step="${step}" data-p="${key}" value="${Number(ed[key]||0)}"></label>`;
@@ -558,7 +581,7 @@ function tabHistorico(){
 }
 function tabPrevia(){return`<div class="actions"><button type="button" data-act="dev" data-v="mobile" class="${dev==="mobile"?'primary':''}" aria-pressed="${dev==="mobile"}">📱 Celular (390px)</button><button type="button" data-act="dev" data-v="desktop" class="${dev==="desktop"?'primary':''}" aria-pressed="${dev==="desktop"}">🖥️ Computador (largura total)</button></div><p class="hint">A prévia ao lado acompanha o mesmo tamanho. No celular, confira rolagem e toque antes de publicar.</p><div class="frame-wrap"><iframe id="frame" title="Prévia do site" style="width:${dev==="mobile"?"390px":"100%"};max-width:100%"></iframe></div>`}
 
-function tabFinal(){const pub=publicSiteLinkFor(ed);const domain=String(ed.domain||"");return `<section class="visual-custom-panel"><span class="eyebrow-ui">ETAPA FINAL · V18</span><h3>Prévia pública, revisão e salvamento</h3><p>Gere a prévia pública para ver o site real servido pelo Radar, e não apenas uma simulação local. Depois revise o conteúdo e salve o projeto para voltar ao início e preparar o próximo cliente.</p><div class="actions"><button type="button" class="primary public-preview-main-cta" data-act="public-preview">🌐 Gerar e mostrar prévia pública</button><button type="button" data-act="review-site">🔎 Revisar site e sugestões</button><button type="button" data-act="save-client">💾 Salvar cliente e começar outro</button></div><div id="siteReviewResults" class="suggestion-note" hidden></div><div id="publicPreviewStatus" class="suggestion-note" hidden></div><div id="publicPreviewWrap" hidden><h4>Prévia pública real</h4><p><a id="publicPreviewLink" href="${esc(pub)}" target="_blank" rel="noopener">${esc(pub)}</a></p><div class="frame-wrap public-preview-frame"><iframe id="publicPreviewFrame" title="Prévia pública do site" loading="lazy"></iframe></div></div></section><section class="visual-custom-panel"><h4>🌍 Domínio e hospedagem</h4><p><b>Hospedagem atual:</b> Radar/Render. O endereço público deste projeto é diferente de um domínio personalizado.</p><label>Domínio personalizado<input data-p="domain" value="${esc(domain)}" placeholder="www.seunegocio.com.br"></label><div class="actions"><button type="button" data-act="save-domain">💾 Salvar domínio</button><button type="button" data-act="connect-domain">🔗 Verificar conexão do domínio</button></div><p class="hint">A conexão real exige domínio registrado, configuração DNS e suporte do provedor. O Radar não marcará o domínio como conectado sem confirmação do servidor.</p><p><b>Endereço público:</b> <a href="${esc(pub)}" target="_blank" rel="noopener">${esc(pub)}</a></p><p><b>Status:</b> ${ed.published?"Site marcado como publicado":"Prévia/rascunho — publicação comercial ainda deve ser confirmada"} · ${domain?"Domínio informado, conexão não presumida":"Nenhum domínio personalizado informado"}</p></section>`}
+function tabFinal(){const pub=publicSiteLinkFor(ed);const domain=String(ed.domain||"");return `<section class="visual-custom-panel"><span class="eyebrow-ui">ETAPA FINAL · V18</span><h3>Prévia pública, revisão e salvamento</h3><p>Gere a prévia pública para ver o site real servido pelo Radar, e não apenas uma simulação local. Depois revise o conteúdo e salve o projeto para voltar ao início e preparar o próximo cliente.</p><div class="actions"><button type="button" class="primary public-preview-main-cta" data-act="public-preview">🌐 Gerar e mostrar prévia pública</button><button type="button" data-act="review-site">🔎 Revisar site e sugestões</button><button type="button" data-act="save-client">💾 Salvar cliente e começar outro</button></div><div id="siteReviewResults" class="suggestion-note" hidden></div><div id="publicPreviewStatus" class="suggestion-note" hidden></div><div id="publicPreviewWrap" hidden><h4>Prévia pública real</h4><p><a id="publicPreviewLink" href="${esc(pub)}" target="_blank" rel="noopener">${esc(pub)}</a></p><div class="frame-wrap public-preview-frame"><iframe id="publicPreviewFrame" title="Prévia pública do site" loading="lazy"></iframe></div></div></section><section class="visual-custom-panel"><h4>🌍 Domínio e hospedagem</h4><p><b>Hospedagem atual:</b> Radar/Render em <a href="${esc(pub)}" target="_blank" rel="noopener">${esc(pub)}</a>. O domínio personalizado aponta para o Radar e abre este site na raiz.</p><label>Domínio personalizado<input data-p="domain" value="${esc(domain)}" placeholder="www.seunegocio.com.br" autocomplete="off"></label><div class="actions"><button type="button" data-act="save-domain">💾 Cadastrar domínio</button><button type="button" data-act="verify-domain">🔎 Verificar DNS e HTTPS</button><button type="button" data-act="remove-domain" class="danger">Remover domínio</button></div><div id="domainPanel" class="suggestion-note"><p class="hint">Consultando o cadastro do domínio no servidor…</p></div><label><input type="checkbox" id="autoRepublishToggle" ${ed.autoRepublish?"checked":""}> Republicar automaticamente ao salvar (só depois da primeira publicação; desligado por padrão)</label><p class="hint">Comprar o domínio, criar os registros DNS no provedor do cliente e adicionar o domínio na hospedagem para o certificado HTTPS são passos externos: o Radar gera as instruções exatas e verifica o resultado, sem marcar como ativo antes da confirmação.</p><p><b>Status:</b> ${ed.published?"Site publicado":"Prévia/rascunho — publique para o domínio abrir o site"}</p></section>`}
 function reviewCurrentSite(){const checks=[];const add=(ok,title,detail)=>checks.push({ok,title,detail});add(!!String(ed.name||"").trim(),"Nome do negócio",ed.name?"Nome informado.":"Adicione o nome do negócio.");add(!!String(ed.title||"").trim(),"Título principal",ed.title?"Título informado.":"Defina um título claro para a página inicial.");add(!!String(ed.description||"").trim(),"Descrição",ed.description?"Descrição informada.":"Adicione uma descrição curta do negócio e seus diferenciais.");add(!!String(ed.phone||ed.whatsapp||"").trim(),"Contato",ed.phone||ed.whatsapp?"Telefone/WhatsApp informado.":"Adicione telefone ou WhatsApp para facilitar o contato.");add(!!String(ed.address||"").trim(),"Endereço",ed.address?"Endereço informado.":"Se o negócio recebe público, informe o endereço.");const images=[ed.banner,...(ed.gallery||[]),...(ed.items||[]).map(x=>x.img)].filter(x=>typeof x==="string"&&x.trim());add(images.length>0,"Imagens",images.length?`${images.length} referência(s) de imagem encontradas. Confirme se carregam corretamente.`:"Adicione fotos reais do negócio, produtos ou serviços.");const suggestions=(ed.items||[]).some(x=>/sugestão|confirme|exemplo/i.test([x.name,x.desc,x.price].join(" ")));add(!suggestions,"Conteúdo de exemplo",suggestions?"Alguns itens ainda parecem sugestões. Confirme nomes, descrições e preços antes de publicar.":"Não foram detectados marcadores comuns de conteúdo sugerido nos itens.");add(!!String(ed.domain||"").trim(),"Domínio personalizado",ed.domain?"Domínio preenchido; a conexão DNS ainda precisa ser confirmada.":"Opcional: registre um domínio e configure DNS se quiser um endereço próprio.");return checks}
 function showSiteReview(){const el=$("siteReviewResults");if(!el)return;const checks=reviewCurrentSite();el.hidden=false;el.innerHTML=`<h4>Resultado da revisão (${checks.filter(x=>x.ok).length}/${checks.length} verificações atendidas)</h4><ul>${checks.map(x=>`<li><b>${x.ok?"✓":"!"} ${esc(x.title)}:</b> ${esc(x.detail)}</li>`).join("")}</ul><p>Esta é uma revisão automática preliminar dos dados do projeto; não substitui testes reais de todos os links, formulários, dispositivos e imagens após publicação.</p>`}
 async function saveClientAndReset(){const p=persistEd();if(!p)return;const sale=sales.find(s=>String(s.platformId||s.businessId)===String(p.id)||s.name===p.name);if(sale){sale.platformId=p.id;sale.businessId=p.id;sale.stage="find";sale.updatedAt=new Date().toISOString();saveSales()}await persistServerState();$("editorDialog").close();tab="dados";renderSalesPipeline();renderPlatforms();$("salesPipeline")?.scrollIntoView({behavior:"smooth",block:"start"});setStatus(`Cliente ${p.name} salvo. O passo a passo voltou ao início; o projeto ficou em “Meus sites”.`)}
@@ -614,10 +637,11 @@ else if(a==="open-public-site"){const p=persistEd();if(p)publish(p.id).then(ok=>
 else if(a==="copy-public"){const p=persistEd();if(p)publish(p.id).then(ok=>{if(ok){b.textContent="✓ Link copiado";setTimeout(()=>b.textContent=demoLinkFor(ed)?"📋 Copiar link da demonstração":"📋 Copiar link público",1200)}})}
  else if(a==="send-demo"){sendDemo(ed.id)}
  else if(a==="review-site"){showSiteReview()}
- else if(a==="public-preview"){const p=persistEd();if(p){const u=publicSiteLinkFor(p),status=$("publicPreviewStatus"),wrap=$("publicPreviewWrap"),frame=$("publicPreviewFrame"),link=$("publicPreviewLink");if(status){status.hidden=false;status.textContent="Salvando o projeto e verificando a prévia pública no servidor…"}Promise.resolve(publishPublicRegistry(p)).then(async ok=>{if(!ok){if(status)status.textContent="O servidor não confirmou a prévia pública. O projeto continua salvo localmente; confira a conexão e tente novamente.";return}const saved=await persistServerState();if(status)status.textContent=saved?"Prévia pública confirmada. Abaixo está o site servido pelo Radar.":"A prévia pública foi registrada, mas a sincronização do cadastro não foi confirmada.";if(link){link.href=u;link.textContent=u}if(frame){frame.src=u+"?preview="+Date.now()}if(wrap)wrap.hidden=false})}}
+ else if(a==="public-preview"){const p=persistEd();if(p){const u=publicSiteLinkFor(p),status=$("publicPreviewStatus"),wrap=$("publicPreviewWrap"),frame=$("publicPreviewFrame"),link=$("publicPreviewLink");if(status){status.hidden=false;status.textContent="Salvando o projeto e verificando a prévia pública no servidor…"}Promise.resolve(publishPublicRegistry(p,"preview")).then(async ok=>{if(!ok){if(status)status.textContent="O servidor não confirmou a prévia pública. O projeto continua salvo localmente; confira a conexão e tente novamente.";return}const saved=await persistServerState();if(status)status.textContent=saved?"Prévia pública confirmada. Abaixo está o site servido pelo Radar.":"A prévia pública foi registrada, mas a sincronização do cadastro não foi confirmada.";if(link){link.href=u;link.textContent=u}if(frame){frame.src=u+"?preview="+Date.now()}if(wrap)wrap.hidden=false})}}
  else if(a==="save-client"){saveClientAndReset()}
- else if(a==="save-domain"){const p=persistEd();if(p){setStatus("Domínio salvo no cadastro. A conexão ainda não foi confirmada.");renderTab()}}
- else if(a==="connect-domain"){const domain=String(ed.domain||"").trim();if(!domain){alert("Informe primeiro o domínio personalizado.");return}const p=persistEd();if(!p)return;fetch("/api/domain/connect",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({domain,siteId:p.id})}).then(async r=>{const d=await r.json().catch(()=>({}));if(r.ok&&d.ok)alert("O servidor confirmou a solicitação de conexão do domínio.");else alert((d.error||"A conexão real ainda não está configurada no servidor.")+"\n\nO domínio foi salvo no projeto, mas não será marcado como conectado.")}).catch(()=>alert("Não foi possível verificar a conexão agora. O domínio continua salvo no projeto."))}
+ else if(a==="save-domain"){saveSiteDomainFromEditor()}
+ else if(a==="verify-domain"){verifySiteDomainFromEditor()}
+ else if(a==="remove-domain"){if(confirm("Remover o domínio personalizado deste site? O site continua no endereço do Radar.")){ed.domain="";saveSiteDomainFromEditor(true)}}
  else if(a==="ai-image"){generateSiteImage(b.dataset.role||"hero",b)}else if(a==="ai-product"){generateProductImage(i,b)}
  else if(a==="auto"){if(ed.items.some(x=>x.name)&&!confirm("Substituir título, descrição, itens e visual pelo conteúdo automático do tipo?"))return;fillContent(ed);renderTab();setStatus("Conteúdo automático aplicado. Ajuste itens e preços de exemplo.")}});
 /* ---------- V21.17.0: salvamento automático + histórico ---------- */
@@ -643,6 +667,7 @@ function autosaveEditor(){
  if(i<0)platforms.push(ed);else platforms[i]=ed;
  save();
  setAutosaveStatus("✓ Salvo automaticamente às "+new Date().toLocaleTimeString("pt-BR",{hour:"2-digit",minute:"2-digit",second:"2-digit"}));
+ if(typeof scheduleAutoRepublish==="function")scheduleAutoRepublish(ed);
 }
 function scheduleAutosave(){
  if(!ed)return;
@@ -673,6 +698,411 @@ $("edPublicPreview").onclick=()=>{tab="final";renderTab();const action=$("editor
 $("edSave").onclick=()=>{const p=persistEd();if(p){if(editorMode){ed=JSON.parse(JSON.stringify(p));drawLivePreview();setStatus("Rascunho salvo.")}else{$("editorDialog").close();openEditor(p,"adm")}}};
 $("edPublish").onclick=()=>{const p=persistEd();if(p){if(editorMode){publish(p.id).then(ok=>{if(ok){ed=JSON.parse(JSON.stringify(platforms.find(x=>String(x.id)===String(p.id))||p));drawLivePreview()}})}else{$("editorDialog").close();publish(p.id)}}};
 $("edClose").onclick=()=>{if(editorMode){location.href="/";return}$("editorDialog").close()};
+/* ---------- V21.20.0: Radar comercial inteligente (leads) ---------- */
+// CRM manual: cadastro/importação feitos pelo usuário, análise só dos dados
+// cadastrados, pipeline/histórico manuais e site pré-preenchido em rascunho.
+// Nenhum contato automático; "não informado" nunca vira fato.
+let leads=[],leadsSummaryData=null,editingLeadId=null,leadSearchTimer=null;
+const LEAD_STATUS_LABELS={novo:"Novo",contatado:"Contatado",respondeu:"Respondeu",proposta:"Proposta enviada",fechou:"Fechou",perdeu:"Perdeu",nao_abordar:"Não abordar"};
+const LEAD_PRIORITY_LABELS={alta:"Alta",media:"Média",baixa:"Baixa"};
+const LEAD_CHANNEL_LABELS={whatsapp:"WhatsApp",telefone:"Telefone",instagram:"Instagram",email:"E-mail",presencial:"Presencial",outro:"Outro"};
+function leadPresenceText(value,absent){return value?esc(value):absent?"confirmado: não tem":"não informado"}
+function leadTriText(value){return value==="sim"?"sim":value==="nao"?"confirmado: não":"não informado"}
+function leadFiltersQuery(){
+ const params=new URLSearchParams();
+ const values={q:$("leadSearch")?.value.trim(),status:$("leadStatusFilter")?.value,priority:$("leadPriorityFilter")?.value,segment:$("leadSegmentFilter")?.value.trim(),neighborhood:$("leadNeighborhoodFilter")?.value.trim(),sort:$("leadSort")?.value};
+ for(const [key,value] of Object.entries(values))if(value)params.set(key,value);
+ return params.toString();
+}
+async function loadLeads(){
+ const mount=$("leadsList");if(!mount||window.__RADAR_CUSTOM_SITE_ID__)return;
+ try{
+  const query=leadFiltersQuery();
+  const r=await fetch(`/api/admin/leads${query?`?${query}`:""}`,{cache:"no-store"});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok||!d.ok)throw new Error(d.error||"Não foi possível carregar os leads.");
+  leads=Array.isArray(d.leads)?d.leads:[];leadsSummaryData=d.summary||null;
+  renderLeads();
+  const status=$("leadsStatus");
+  if(status)status.textContent=leads.length?`${leads.length} lead(s) nesta lista. Análise baseada só no cadastro; contato sempre manual.`:"Nenhum lead nesta lista. Cadastre uma empresa, importe sua lista ou salve um resultado da busca.";
+ }catch(e){
+  const status=$("leadsStatus");
+  if(status)status.textContent=e.message||"Não foi possível carregar os leads.";
+ }
+}
+function renderLeads(){
+ const mount=$("leadsList");if(!mount)return;
+ const summary=$("leadsSummary"),data=leadsSummaryData;
+ if(summary&&data){
+  const due=(data.proximosVencidos||0)+(data.proximosHoje||0);
+  summary.innerHTML=`<div><strong>${data.total||0}</strong><span>leads cadastrados</span></div><div><strong>${data.byPriority?.alta||0}</strong><span>prioridade alta</span></div><div><strong>${due}</strong><span>próximos passos vencidos/hoje</span></div>`;
+ }
+ if(!leads.length){mount.innerHTML='<div class="empty">Nenhum lead encontrado com esses filtros.</div>';return}
+ mount.innerHTML=leads.map(lead=>{
+  const a=lead.analysis||{},priority=a.effectivePriority||"baixa";
+  const badge={alta:"b-hi",media:"b-mid",baixa:"b-lo"}[priority]||"b-lo";
+  const history=(lead.history||[]).slice().reverse();
+  const next=lead.nextStep||{};
+  return `<article class="card">
+   <div class="card-title"><div><h3>${esc(lead.name)}</h3>
+   <span class="chip">${esc(lead.segment||labels[lead.type]||"Segmento não informado")}</span>
+   <span class="chip">${esc([lead.neighborhood,lead.city].filter(Boolean).join(" · ")||"Bairro não informado")}</span></div></div>
+   <div style="margin-top:8px"><span class="badge ${badge}">Prioridade ${LEAD_PRIORITY_LABELS[priority]}${a.prioritySource==="manual"?" (manual)":""}</span><span class="badge b-lo">${esc(LEAD_STATUS_LABELS[lead.status]||lead.status)}</span><span class="badge b-warn">Presença ${a.presenceScore??0}/100</span><span class="badge b-lo">Cadastro ${a.completeness??0}% informado</span>${lead.siteId?'<span class="badge b-ok">Site vinculado (rascunho/projeto)</span>':""}</div>
+   <div class="meta">📞 ${leadPresenceText(lead.phone,false)}<br>💬 WhatsApp: ${leadPresenceText(lead.whatsapp,lead.noWhatsapp)}<br>📷 Instagram: ${leadPresenceText(lead.instagram,lead.noInstagram)}<br>🌐 Site: ${leadPresenceText(lead.website,lead.noWebsite)}<br>📋 Cardápio online: ${lead.menuUrl?esc(lead.menuUrl):leadTriText(lead.onlineMenu)} · 💳 Pix/pagamento online: ${leadTriText(lead.onlinePayment)}<br>⭐ Nota: ${lead.rating!==null&&lead.rating!==undefined?esc(String(lead.rating).replace(".",","))+(lead.reviewsCount!==null&&lead.reviewsCount!==undefined?` (${lead.reviewsCount} avaliações)`:" (qtd. não informada)"):"não informada"}<br>📍 ${esc(lead.address||"Endereço não informado")}${next.nextStep||next.nextDate?`<br>⏭️ Próximo passo: ${esc(next.nextStep||"—")}${next.nextDate?` · ${esc(next.nextDate.split("-").reverse().join("/"))}`:""}`:""}</div>
+   <div class="analysis"><b>🎯 Oportunidades (baseadas no cadastro)</b>
+   ${(a.opportunities||[]).length?`<ul>${a.opportunities.map(o=>`<li><b>${esc(o.title)}</b> — ${esc(o.detail)}</li>`).join("")}</ul>`:"<p>Nenhuma oportunidade calculada dos dados cadastrados.</p>"}
+   <small>${esc(a.note||"")}</small>
+   <details><summary>Como a pontuação ${a.presenceScore??0}/100 foi calculada</summary><ul>${(a.items||[]).map(item=>`<li><b>${esc(item.label)}: ${item.points}/${item.max}</b> — ${esc(item.reason)}</li>`).join("")}</ul>
+   <p>Prioridade ${LEAD_PRIORITY_LABELS[priority]} (${a.prioritySource==="manual"?"ajuste manual seu":"automática pelas regras"}): ${esc((a.priorityReasons||[]).join("; ")||"sem sinais de oportunidade no cadastro")}.</p></details>
+   ${lead.aiSummary?`<details open><summary>✨ Resumo da IA (só dos dados cadastrados)</summary><p>${esc(lead.aiSummary.summary)}</p>${lead.aiSummary.nextStep?`<p><b>Próximo passo sugerido:</b> ${esc(lead.aiSummary.nextStep)}</p>`:""}<small>Confira antes de usar; a IA não confirma fatos fora do cadastro.</small></details>`:""}
+   </div>
+   <label>Status no pipeline<select data-lead-status="${esc(lead.id)}">${Object.entries(LEAD_STATUS_LABELS).map(([id,label])=>`<option value="${id}" ${lead.status===id?"selected":""}>${label}</option>`).join("")}</select></label>
+   <details><summary>🗂️ Histórico de contatos (${history.length}) e registrar contato</summary>
+    ${history.length?`<ul>${history.map(h=>`<li><b>${esc(new Date(h.at).toLocaleString("pt-BR"))}</b> · ${esc(h.kind==="status"?"Status":(LEAD_CHANNEL_LABELS[h.channel]||h.channel||"Contato"))} — ${esc(h.note||"")}${h.nextStep?`<br>Próximo passo: ${esc(h.nextStep)}${h.nextDate?` em ${esc(h.nextDate.split("-").reverse().join("/"))}`:""}`:""}</li>`).join("")}</ul>`:'<p class="hint">Nenhum contato registrado. Registrar é manual: o Radar não envia nada.</p>'}
+    <div class="admin-grid">
+     <label>Canal<select id="leadContactChannel-${esc(lead.id)}">${Object.entries(LEAD_CHANNEL_LABELS).map(([id,label])=>`<option value="${id}">${label}</option>`).join("")}</select></label>
+     <label>Data do próximo passo<input type="date" id="leadContactNextDate-${esc(lead.id)}"></label>
+    </div>
+    <label>Nota do contato<input id="leadContactNote-${esc(lead.id)}" maxlength="1000" placeholder="Ex.: falei com a dona, pediu proposta"></label>
+    <label>Próximo passo<input id="leadContactNextStep-${esc(lead.id)}" maxlength="300" placeholder="Ex.: enviar proposta do cardápio"></label>
+    <div class="actions"><button type="button" class="secondary" data-lead-contact="${esc(lead.id)}">➕ Registrar contato manual</button></div>
+    <p class="hint">Registrar contato move “Novo” para “Contatado”. Nenhuma mensagem é enviada pelo Radar.</p>
+   </details>
+   <div class="prospect-actions">
+    <button type="button" data-lead-edit="${esc(lead.id)}">✏️ Editar</button>
+    <button type="button" class="primary" data-lead-site="${esc(lead.id)}">${lead.siteId?"🌐 Abrir site vinculado":"🌐 Criar site pré-preenchido"}</button>
+    <button type="button" data-lead-ai="${esc(lead.id)}">✨ Resumir com IA</button>
+    <button type="button" class="danger" data-lead-delete="${esc(lead.id)}">🗑️ Apagar</button>
+   </div>
+  </article>`;
+ }).join("");
+}
+function leadFormValues(){
+ const value=id=>$(id)?.value.trim()||"";
+ return {
+  name:value("leadName"),segment:value("leadSegment"),phone:value("leadPhone"),whatsapp:value("leadWhatsapp"),
+  email:value("leadEmail"),instagram:value("leadInstagram"),website:value("leadWebsite"),menuUrl:value("leadMenuUrl"),
+  onlineMenu:$("leadOnlineMenu")?.value||"",onlinePayment:$("leadOnlinePayment")?.value||"",
+  instagramOrderLink:$("leadInstagramOrderLink")?.value||"",rating:value("leadRating"),reviewsCount:value("leadReviewsCount"),
+  neighborhood:value("leadNeighborhood"),city:value("leadCity"),address:value("leadAddress"),
+  status:$("leadStatus")?.value||"novo",priorityManual:$("leadPriorityManual")?.value||"",
+  noWebsite:$("leadNoWebsite")?.checked===true,noInstagram:$("leadNoInstagram")?.checked===true,
+  noWhatsapp:$("leadNoWhatsapp")?.checked===true,notes:value("leadNotes"),
+ };
+}
+function openLeadDialog(lead=null){
+ editingLeadId=lead?.id||null;
+ $("leadDialogTitle").textContent=lead?`🎯 Editar lead — ${lead.name}`:"🎯 Cadastrar empresa";
+ const set=(id,value)=>{const el=$(id);if(el)el.value=value??""};
+ set("leadName",lead?.name);set("leadSegment",lead?.segment);set("leadPhone",lead?.phone);set("leadWhatsapp",lead?.whatsapp);
+ set("leadEmail",lead?.email);set("leadInstagram",lead?.instagram);set("leadWebsite",lead?.website);set("leadMenuUrl",lead?.menuUrl);
+ set("leadOnlineMenu",lead?.onlineMenu||"");set("leadOnlinePayment",lead?.onlinePayment||"");
+ set("leadInstagramOrderLink",lead?.instagramOrderLink||"");
+ set("leadRating",lead?.rating!==null&&lead?.rating!==undefined?String(lead.rating).replace(".",","):"");
+ set("leadReviewsCount",lead?.reviewsCount??"");set("leadNeighborhood",lead?.neighborhood);set("leadCity",lead?.city);
+ set("leadAddress",lead?.address);set("leadStatus",lead?.status||"novo");set("leadPriorityManual",lead?.priorityManual||"");
+ set("leadNotes",lead?.notes);
+ $("leadNoWebsite").checked=lead?.noWebsite===true;
+ $("leadNoInstagram").checked=lead?.noInstagram===true;
+ $("leadNoWhatsapp").checked=lead?.noWhatsapp===true;
+ $("leadFormStatus").textContent="";
+ $("leadDialog").showModal();
+}
+async function saveLeadForm(force=false){
+ const status=$("leadFormStatus"),button=$("leadSave");
+ button.disabled=true;status.textContent="Salvando lead…";
+ try{
+  const body={...leadFormValues(),force};
+  const r=await fetch(editingLeadId?`/api/admin/leads/${encodeURIComponent(editingLeadId)}`:"/api/admin/leads",{
+   method:editingLeadId?"PATCH":"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  const d=await r.json().catch(()=>({}));
+  if(r.status===409&&d.duplicate){
+   if(confirm(`${d.error}\n\nCriar/salvar mesmo assim como lead separado?`)){button.disabled=false;return saveLeadForm(true)}
+   status.textContent=d.error;return;
+  }
+  if(!r.ok||!d.ok)throw new Error(d.error||"Não foi possível salvar o lead.");
+  $("leadDialog").close();
+  await loadLeads();
+  setStatus(`Lead "${d.lead.name}" salvo. Prioridade ${LEAD_PRIORITY_LABELS[d.lead.analysis.effectivePriority]} e presença ${d.lead.analysis.presenceScore}/100, calculadas do cadastro.`);
+ }catch(e){status.textContent=e.message||"Não foi possível salvar o lead."}
+ finally{button.disabled=false}
+}
+async function importLeadsFromPanel(){
+ const status=$("leadImportStatus"),result=$("leadImportResult"),button=$("leadImportRun");
+ const text=$("leadImportText").value;
+ if(!text.trim()){status.textContent="Cole a lista ou escolha um arquivo CSV/TXT primeiro.";return}
+ button.disabled=true;status.textContent="Importando…";result.innerHTML="";
+ try{
+  const r=await fetch("/api/admin/leads/import",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text})});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok||!d.ok)throw new Error(d.error||"Não foi possível importar a lista.");
+  const res=d.result;
+  status.textContent=`Importação concluída: ${res.created} novo(s), ${res.duplicates} duplicado(s), ${res.errors} linha(s) com erro, de ${res.totalRows} linha(s).`;
+  result.innerHTML=`${res.duplicateRows?.length?`<div class="analysis"><b>Duplicados ignorados</b><ul>${res.duplicateRows.map(x=>`<li>Linha ${x.line}: ${esc(x.name)} já estava cadastrado como ${esc(x.existingName)}.</li>`).join("")}</ul></div>`:""}${res.errorRows?.length?`<div class="analysis"><b>Linhas com erro (não importadas)</b><ul>${res.errorRows.map(x=>`<li>Linha ${x.line}: ${esc(x.error)}</li>`).join("")}</ul></div>`:""}`;
+  await loadLeads();
+ }catch(e){status.textContent=e.message||"Não foi possível importar a lista."}
+ finally{button.disabled=false}
+}
+async function createSiteFromLead(id){
+ const lead=leads.find(x=>String(x.id)===String(id));
+ try{
+  const r=await fetch(`/api/admin/leads/${encodeURIComponent(id)}/create-site`,{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok||!d.ok)throw new Error(d.error||"Não foi possível criar o site do lead.");
+  const platform=norm(d.platform);
+  const index=platforms.findIndex(p=>String(p.id)===String(platform.id));
+  if(index<0)platforms.push(platform);else platforms[index]=norm({...platforms[index],...d.platform});
+  save({sync:false});
+  await loadLeads();
+  setStatus(d.alreadyLinked?`Site já vinculado a "${lead?.name||platform.name}" aberto no editor. Nada foi publicado.`:`Site de "${platform.name}" criado como rascunho pré-preenchido e vinculado ao lead. Nada foi publicado: revise e publique quando quiser.`);
+  openEditor(platforms.find(p=>String(p.id)===String(platform.id))||platform,"adm");
+ }catch(e){alert(e.message||"Não foi possível criar o site do lead.")}
+}
+async function saveLeadFromResult(business){
+ if(!business)return;
+ try{
+  const r=await fetch("/api/admin/leads",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
+   name:business.name,segment:labels[business.type]||"",type:business.type,phone:business.phone||"",
+   whatsapp:business.whatsapp||"",instagram:business.instagram||"",website:business.website||"",
+   address:business.address||"",source:"busca-radar"})});
+  const d=await r.json().catch(()=>({}));
+  if(r.status===409&&d.duplicate){alert(`"${business.name}" já está nos leads. Veja no painel Radar comercial.`);$("leadsPanel")?.scrollIntoView({behavior:"smooth",block:"start"});await loadLeads();return}
+  if(!r.ok||!d.ok)throw new Error(d.error||"Não foi possível salvar o lead.");
+  await loadLeads();
+  setStatus(`"${business.name}" salvo nos leads. Confira e complete os dados no painel Radar comercial; nenhum contato foi feito.`);
+  $("leadsPanel")?.scrollIntoView({behavior:"smooth",block:"start"});
+ }catch(e){alert(e.message||"Não foi possível salvar o lead.")}
+}
+function bindLeadsPanel(){
+ const panel=$("leadsPanel");if(!panel)return;
+ $("leadNew")?.addEventListener("click",()=>openLeadDialog());
+ $("leadsRefresh")?.addEventListener("click",loadLeads);
+ $("leadImportOpen")?.addEventListener("click",()=>{$("leadImportStatus").textContent="";$("leadImportResult").innerHTML="";$("leadImportDialog").showModal()});
+ $("leadDialogClose")?.addEventListener("click",()=>$("leadDialog").close());
+ $("leadCancel")?.addEventListener("click",()=>$("leadDialog").close());
+ $("leadSave")?.addEventListener("click",()=>saveLeadForm());
+ $("leadImportClose")?.addEventListener("click",()=>$("leadImportDialog").close());
+ $("leadImportCancel")?.addEventListener("click",()=>$("leadImportDialog").close());
+ $("leadImportRun")?.addEventListener("click",importLeadsFromPanel);
+ $("leadImportFile")?.addEventListener("change",async e=>{
+  const file=e.target.files?.[0];if(!file)return;
+  $("leadImportText").value=await file.text();
+  $("leadImportStatus").textContent=`Arquivo "${file.name}" carregado. Confira a lista e toque em Importar.`;
+ });
+ for(const id of ["leadStatusFilter","leadPriorityFilter","leadSort"])$(id)?.addEventListener("change",loadLeads);
+ for(const id of ["leadSearch","leadSegmentFilter","leadNeighborhoodFilter"])$(id)?.addEventListener("input",()=>{
+  clearTimeout(leadSearchTimer);leadSearchTimer=setTimeout(loadLeads,350);
+ });
+ panel.addEventListener("change",async e=>{
+  const select=e.target.closest("[data-lead-status]");if(!select)return;
+  const id=select.dataset.leadStatus;
+  try{
+   const r=await fetch(`/api/admin/leads/${encodeURIComponent(id)}`,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({status:select.value})});
+   const d=await r.json().catch(()=>({}));
+   if(!r.ok||!d.ok)throw new Error(d.error||"Não foi possível mudar o status.");
+   await loadLeads();
+   setStatus(`Status de "${d.lead.name}": ${LEAD_STATUS_LABELS[d.lead.status]} (registrado no histórico).`);
+  }catch(err){alert(err.message);loadLeads()}
+ });
+ panel.addEventListener("click",async e=>{
+  const edit=e.target.closest("[data-lead-edit]"),site=e.target.closest("[data-lead-site]"),
+   ai=e.target.closest("[data-lead-ai]"),del=e.target.closest("[data-lead-delete]"),
+   contact=e.target.closest("[data-lead-contact]");
+  if(edit){const lead=leads.find(x=>String(x.id)===String(edit.dataset.leadEdit));if(lead)openLeadDialog(lead);return}
+  if(site){createSiteFromLead(site.dataset.leadSite);return}
+  if(contact){
+   const id=contact.dataset.leadContact;
+   const body={channel:$(`leadContactChannel-${id}`)?.value,note:$(`leadContactNote-${id}`)?.value,
+    nextStep:$(`leadContactNextStep-${id}`)?.value,nextDate:$(`leadContactNextDate-${id}`)?.value};
+   contact.disabled=true;
+   try{
+    const r=await fetch(`/api/admin/leads/${encodeURIComponent(id)}/contacts`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok||!d.ok)throw new Error(d.error||"Não foi possível registrar o contato.");
+    await loadLeads();
+    setStatus(`Contato manual registrado para "${d.lead.name}". Nenhuma mensagem foi enviada pelo Radar.`);
+   }catch(err){alert(err.message);contact.disabled=false}
+   return;
+  }
+  if(ai){
+   const id=ai.dataset.leadAi;ai.disabled=true;ai.textContent="⏳ Resumindo…";
+   try{
+    const r=await fetch(`/api/admin/leads/${encodeURIComponent(id)}/ai-summary`,{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok||!d.ok)throw new Error(d.error||"Não foi possível resumir com IA.");
+    await loadLeads();
+    setStatus("Resumo da IA salvo no lead, só a partir dos dados cadastrados. Confira antes de usar.");
+   }catch(err){alert(err.message);ai.disabled=false;ai.textContent="✨ Resumir com IA"}
+   return;
+  }
+  if(del){
+   const lead=leads.find(x=>String(x.id)===String(del.dataset.leadDelete));
+   if(!confirm(`Apagar o lead "${lead?.name||""}" e seu histórico? O site vinculado, se existir, não é apagado.`))return;
+   try{
+    const r=await fetch(`/api/admin/leads/${encodeURIComponent(del.dataset.leadDelete)}`,{method:"DELETE"});
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok||!d.ok)throw new Error(d.error||"Não foi possível apagar o lead.");
+    await loadLeads();setStatus("Lead apagado.");
+   }catch(err){alert(err.message)}
+  }
+ });
+}
+bindLeadsPanel();
+/* ---------- V21.18.0: publicação, domínios e painel de vários sites ---------- */
+function fmtDateTime(value){if(!value)return "—";const d=new Date(value);return Number.isNaN(d.getTime())?"—":d.toLocaleString("pt-BR",{day:"2-digit",month:"2-digit",year:"numeric",hour:"2-digit",minute:"2-digit"})}
+function domainStatusLabel(status){return {pendente:"🟡 Pendente (aguardando DNS)",propagando:"🟠 Propagando (DNS certo, HTTPS pendente)",ativo:"🟢 Ativo (DNS + HTTPS)",erro:"🔴 Erro (corrigir DNS/hospedagem)"}[status]||"—"}
+function publishStatusLabel(status){return {publicado:"🟢 Publicado",desatualizado:"🟠 Publicado, com alterações não republicadas",rascunho:"⚪ Rascunho (não publicado)"}[status]||status}
+function dnsInstructionsHtml(instructions){
+ if(!instructions)return "";
+ const rows=(instructions.records||[]).map(r=>`<li><b>${esc(r.type)}</b> · Nome: <b>${esc(r.name)}</b> · Valor: <b>${esc(r.value)}</b> · TTL: ${esc(r.ttl)}<br><span class="hint">${esc(r.purpose||"")}</span></li>`).join("");
+ const notes=(instructions.notes||[]).map(n=>`<li>${esc(n)}</li>`).join("");
+ return `<h4>Registros DNS para criar no provedor do domínio</h4><ul>${rows||"<li>Nenhum registro gerado.</li>"}</ul><ul>${notes}</ul>`;
+}
+function domainPanelHtml(data){
+ if(!data?.domain)return `<p><b>Nenhum domínio personalizado cadastrado.</b> Informe o domínio acima e toque em “Cadastrar domínio” para receber os registros DNS exatos.</p>`;
+ return `<p><b>Domínio:</b> ${esc(data.domain)} · <b>Status:</b> ${esc(domainStatusLabel(data.domainStatus))}${data.domainCheckedAt?` · verificado em ${esc(fmtDateTime(data.domainCheckedAt))}`:""}</p>${data.domainDetail?`<p>${esc(data.domainDetail)}</p>`:""}${dnsInstructionsHtml(data.instructions)}`;
+}
+async function loadDomainPanel(){
+ const el=$("domainPanel");if(!el||!ed?.id)return;
+ try{
+  const r=await fetch(`/api/admin/sites/${encodeURIComponent(String(ed.id))}/domain`,{cache:"no-store"});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok||!d.ok)throw new Error(d.error||"Não foi possível consultar o domínio.");
+  if(d.domain&&ed.domain!==d.domain){ed.domain=d.domain;const input=document.querySelector('[data-p="domain"]');if(input)input.value=d.domain}
+  ed.autoRepublish=d.autoRepublish===true;
+  const toggle=$("autoRepublishToggle");if(toggle)toggle.checked=ed.autoRepublish;
+  el.innerHTML=domainPanelHtml(d);
+ }catch(e){el.innerHTML=`<p>Não foi possível consultar o domínio agora: ${esc(e.message||e)}</p>`}
+}
+async function saveSiteDomainFromEditor(remove=false){
+ const p=persistEd();if(!p)return;
+ const domain=remove?"":String(ed.domain||"").trim();
+ if(!remove&&!domain){alert("Informe primeiro o domínio personalizado (ex.: www.seunegocio.com.br).");return}
+ setStatus(remove?"Removendo o domínio…":"Cadastrando o domínio no servidor…");
+ try{
+  const r=await fetch(`/api/admin/sites/${encodeURIComponent(String(p.id))}/domain`,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({domain})});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok||!d.ok)throw new Error(d.error||"O servidor recusou o domínio.");
+  ed.domain=d.domain||"";p.domain=ed.domain;save();
+  const el=$("domainPanel");if(el)el.innerHTML=`<p>${esc(d.message||"")}</p>`+domainPanelHtml(d);
+  setStatus(d.message||"Domínio salvo.");
+  loadPublishingPanel();
+ }catch(e){setStatus(e.message||"Falha ao salvar o domínio.",true);alert(e.message||"Falha ao salvar o domínio.")}
+}
+async function verifySiteDomainFromEditor(){
+ const p=persistEd();if(!p)return;
+ setStatus("Verificando DNS e HTTPS do domínio…");
+ try{
+  const r=await fetch(`/api/admin/sites/${encodeURIComponent(String(p.id))}/domain/verify`,{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok||!d.ok)throw new Error(d.error||"Não foi possível verificar o domínio.");
+  const el=$("domainPanel");if(el)el.innerHTML=domainPanelHtml(d);
+  setStatus(`Domínio ${d.domain}: ${domainStatusLabel(d.domainStatus)}. ${d.domainDetail||""}`);
+  loadPublishingPanel();
+ }catch(e){setStatus(e.message||"Falha na verificação.",true);alert(e.message||"Falha na verificação do domínio.")}
+}
+document.addEventListener("change",async e=>{
+ if(e.target?.id!=="autoRepublishToggle"||!ed?.id)return;
+ const enabled=e.target.checked===true;
+ try{
+  const r=await fetch(`/api/admin/sites/${encodeURIComponent(String(ed.id))}/publish-settings`,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({autoRepublish:enabled})});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok||!d.ok)throw new Error(d.error||"Não foi possível salvar a configuração.");
+  ed.autoRepublish=enabled;
+  const platform=platforms.find(x=>String(x.id)===String(ed.id));if(platform)platform.autoRepublish=enabled;
+  setStatus(enabled?"Republicação automática ligada: ao salvar, o site publicado é atualizado sozinho.":"Republicação automática desligada: publicar volta a ser manual.");
+  loadPublishingPanel();
+ }catch(err){e.target.checked=!enabled;alert(err.message||"Falha ao salvar a configuração de publicação.")}
+});
+/* Republicação automática ao salvar: só para site já publicado e com o
+   liga/desliga ligado; com espera para juntar edições seguidas. */
+let autoRepublishTimer=null,autoRepublishRunning=false;
+function scheduleAutoRepublish(p){
+ if(!p?.id||!p.published||p.autoRepublish!==true)return;
+ clearTimeout(autoRepublishTimer);
+ autoRepublishTimer=setTimeout(async()=>{
+  if(autoRepublishRunning)return;
+  autoRepublishRunning=true;
+  try{
+   const current=platforms.find(x=>String(x.id)===String(p.id))||p;
+   if(!current.published||current.autoRepublish!==true)return;
+   setAutosaveStatus("Republicando automaticamente…");
+   const ok=await publishPublicRegistry(current,"auto");
+   setAutosaveStatus(ok?"✓ Salvo e republicado automaticamente às "+new Date().toLocaleTimeString("pt-BR",{hour:"2-digit",minute:"2-digit",second:"2-digit"}):"Salvo, mas a republicação automática não foi confirmada pelo servidor.");
+   if(ok)loadPublishingPanel();
+  }finally{autoRepublishRunning=false}
+ },4000);
+}
+let publishingPanelData=null;
+async function loadPublishingPanel(){
+ const el=$("publishingSites");if(!el||window.__RADAR_CUSTOM_SITE_ID__)return;
+ try{
+  const r=await fetch("/api/admin/sites",{cache:"no-store"});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok||!d.ok)throw new Error(d.error||"Não foi possível listar os sites.");
+  publishingPanelData=d;
+  for(const site of d.sites||[]){const platform=platforms.find(x=>String(x.id)===String(site.id));if(platform){platform.autoRepublish=site.autoRepublish===true;if(site.customDomain)platform.domain=site.customDomain}}
+  renderPublishingPanel();
+ }catch(e){el.innerHTML=`<p class="hint">Não foi possível carregar a lista agora: ${esc(e.message||e)} Toque em “Atualizar lista” para tentar de novo.</p>`}
+}
+function renderPublishingPanel(){
+ const el=$("publishingSites");if(!el||!publishingPanelData)return;
+ const sites=publishingPanelData.sites||[];
+ if(!sites.length){el.innerHTML='<div class="empty">Nenhum site salvo ainda. Crie um projeto para ele aparecer aqui.</div>';return}
+ el.innerHTML=`<p class="hint">Gerador ${esc(publishingPanelData.generatorVersion||"")} · Host do Radar: ${esc(publishingPanelData.radarHost||"não configurado")} · Cloudflare Pages: ${publishingPanelData.cloudflareConfigured?"configurada ("+esc(publishingPanelData.cloudflarePagesProject||"")+")":"não configurada (publicação vale no Radar)"}</p>`+sites.map(site=>`<article class="platform"><div><h3>${esc(site.name)}</h3><span class="chip">${esc(labels[site.type]||site.type||"Site")}</span> <span class="chip">${esc(publishStatusLabel(site.status))}</span>${site.customDomain?` <span class="chip">🌍 ${esc(site.customDomain)} · ${esc(domainStatusLabel(site.domainStatus))}</span>`:' <span class="chip">Sem domínio personalizado</span>'}</div><p>Última publicação: <b>${esc(fmtDateTime(site.lastPublishedAt))}</b>${site.generatorVersion?` · gerador ${esc(site.generatorVersion)}`:""}${site.publishCount?` · ${site.publishCount} publicação(ões) registrada(s)`:""}<br>Endereço: <a href="${esc(site.url)}" target="_blank" rel="noopener">${esc(location.origin+site.url)}</a>${site.domainUrl?`<br>Domínio: <a href="${esc(site.domainUrl)}" target="_blank" rel="noopener">${esc(site.domainUrl)}</a>`:""}${site.cloudflareUrl?`<br>Cloudflare: <a href="${esc(site.cloudflareUrl)}" target="_blank" rel="noopener">${esc(site.cloudflareUrl)}</a>`:""}</p><label><input type="checkbox" data-pub-auto="${esc(site.id)}" ${site.autoRepublish?"checked":""}> Republicar automaticamente ao salvar</label><div class="links plat-actions"><a href="${esc(site.domainUrl||site.url)}" target="_blank" rel="noopener"><button type="button">↗ Abrir site</button></a><button type="button" data-pub-republish="${esc(site.id)}" class="primary">🚀 Republicar</button>${site.customDomain?`<button type="button" data-pub-verify="${esc(site.id)}">🔎 Verificar domínio</button>`:""}<button type="button" data-pub-domain="${esc(site.id)}">🌍 Domínio/DNS</button></div></article>`).join("");
+}
+async function batchRepublishAll(){
+ const sites=(publishingPanelData?.sites||[]).filter(site=>site.published);
+ if(!sites.length){alert("Nenhum site publicado para republicar em lote. Publique um site primeiro.");return}
+ if(!confirm(`Republicar ${sites.length} site(s) publicado(s) agora? O HTML de cada um é regenerado com o gerador atual e a publicação fica registrada.`))return;
+ setStatus(`Republicando ${sites.length} site(s) em lote…`);
+ const ids=[];
+ for(const site of sites){
+  const platform=platforms.find(x=>String(x.id)===String(site.id));
+  if(!platform)continue;
+  const ok=await publishPublicRegistry(platform,"preview");
+  if(ok)ids.push(String(site.id));
+ }
+ if(!ids.length){setStatus("Nenhum site pôde ser regenerado para o lote.",true);alert("Nenhum site pôde ser regenerado para o lote. Confira a conexão e tente de novo.");return}
+ try{
+  const r=await fetch("/api/admin/publish/batch",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({ids,cloudflare:true})});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok||!d.ok)throw new Error(d.error||"O servidor não confirmou o lote.");
+  const okCount=(d.results||[]).filter(x=>x.ok).length;
+  const cf=d.cloudflare?.ok?" Deploy Cloudflare concluído.":(d.cloudflare?.error?" "+d.cloudflare.error:"");
+  setStatus(`Lote concluído: ${okCount}/${ids.length} site(s) republicado(s) e registrado(s).${cf}`);
+  alert(`Republicação em lote concluída: ${okCount}/${ids.length} site(s).${cf}`);
+ }catch(e){setStatus(e.message||"Falha no lote.",true);alert(e.message||"Falha na republicação em lote.")}
+ loadPublishingPanel();
+}
+$("publishingRefresh")?.addEventListener("click",loadPublishingPanel);
+$("publishingBatch")?.addEventListener("click",batchRepublishAll);
+$("publishingPanel")?.addEventListener("click",async e=>{
+ const republish=e.target.closest("[data-pub-republish]"),verify=e.target.closest("[data-pub-verify]"),domain=e.target.closest("[data-pub-domain]");
+ if(republish){const ok=await publish(republish.dataset.pubRepublish);if(ok)loadPublishingPanel();return}
+ if(verify){
+  verify.disabled=true;verify.textContent="⏳ Verificando…";
+  try{
+   const r=await fetch(`/api/admin/sites/${encodeURIComponent(verify.dataset.pubVerify)}/domain/verify`,{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
+   const d=await r.json().catch(()=>({}));
+   if(!r.ok||!d.ok)throw new Error(d.error||"Não foi possível verificar.");
+   alert(`Domínio ${d.domain}: ${domainStatusLabel(d.domainStatus)}\n\n${d.domainDetail||""}`);
+  }catch(err){alert(err.message||"Falha na verificação do domínio.")}
+  loadPublishingPanel();return;
+ }
+ if(domain){const p=platforms.find(x=>String(x.id)===String(domain.dataset.pubDomain));if(p){openEditor(p,"adm");tab="final";renderTab()}else alert("Abra o projeto em “Projetos de sites salvos” para configurar o domínio.")}
+});
+$("publishingPanel")?.addEventListener("change",async e=>{
+ const toggle=e.target.closest("[data-pub-auto]");if(!toggle)return;
+ const enabled=toggle.checked===true;
+ try{
+  const r=await fetch(`/api/admin/sites/${encodeURIComponent(toggle.dataset.pubAuto)}/publish-settings`,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({autoRepublish:enabled})});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok||!d.ok)throw new Error(d.error||"Não foi possível salvar.");
+  const platform=platforms.find(x=>String(x.id)===String(toggle.dataset.pubAuto));if(platform)platform.autoRepublish=enabled;
+  setStatus(enabled?"Republicação automática ligada para este site.":"Republicação automática desligada para este site.");
+ }catch(err){toggle.checked=!enabled;alert(err.message||"Falha ao salvar a configuração.")}
+});
 /* ---------- Minhas plataformas / prévia / publicação ---------- */
 function renderPlatforms(){$("platforms").innerHTML=platforms.length?platforms.map(p=>`<article class="platform"><div><h3>${esc(p.name)}</h3><span class="chip">${esc(labels[p.type])}</span> <span class="chip">${esc(LEVELS[p.level||"professional"].name)}</span> <span class="chip">${p.published?"Publicada":"Rascunho"}</span></div><p>${esc(p.description||"")}</p><div class="links plat-actions"><button data-adm="${p.id}" class="primary">⚙️ Abrir ADM</button><button data-edit="${p.id}">✏️ Editar dados</button><button type="button" data-preview="${p.id}" class="public-preview-cta" aria-label="Abrir prévia pública de ${esc(p.name)}">👁️ Prévia pública</button><button data-review-project="${p.id}">🔎 Revisar site</button><button data-domain-project="${p.id}">🌍 Domínio/hospedagem</button><button data-send-demo="${p.id}">📨 Enviar demonstração</button><button data-publish="${p.id}" class="primary">${p.published?"🔗 Copiar link":"🚀 Publicar"}</button>${p.published?`<button data-admlink="${p.id}">🔑 Link do ADM</button><button data-dl="${p.id}">⬇️ Baixar HTML</button>`:""}<button data-del="${p.id}" class="danger">🗑️ Apagar</button></div></article>`).join(""):'<div class="empty">Nenhum projeto salvo ainda. Use “Criar projeto” em um resultado para começar.</div>'}
 function enc(p){return encodeURIComponent(btoa(unescape(encodeURIComponent(JSON.stringify(p)))))}
@@ -775,7 +1205,7 @@ async function publish(id){
  }catch(e){setStatus("Não foi possível confirmar a publicação Cloudflare.",true);alert("O site foi salvo no Radar, mas a publicação externa não foi confirmada. Confira o deploy e tente novamente.");return false}
  const sale=sales.find(s=>String(s.businessId)===String(p.id)||String(s.platformId)===String(p.id)||s.name===p.name);
  if(sale){sale.stage="published";sale.publishedUrl=url;sale.updatedAt=new Date().toISOString();saveSales()}
- copy(url);setStatus("Site salvo e endereço de publicação copiado.");alert("Publicação confirmada.\n\n"+url);return true
+ copy(url);setStatus("Site salvo e endereço de publicação copiado.");if(typeof loadPublishingPanel==="function")loadPublishingPanel();alert("Publicação confirmada.\n\n"+url);return true
 }
 function openPreview(id){const p=platforms.find(x=>String(x.id)===String(id));if(!p){setStatus("Não foi possível localizar este projeto para abrir a prévia.",true);return}previewId=String(p.id);dev="mobile";const sale=sales.find(s=>String(s.businessId)===String(p.id)||String(s.platformId)===String(p.id)||s.name===p.name);if(sale&&stageIndex(sale.stage)<stageIndex("preview"))advanceSale(sale.id,"preview");drawPreview();const dialog=$("previewDialog");if(dialog&&!dialog.open)dialog.showModal()}
 function drawPreview(){const p=platforms.find(x=>String(x.id)===String(previewId));if(!p)return;const frame=$("pvFrame");frame.style.width=dev==="mobile"?"390px":"100%";frame.srcdoc=fullDoc(p)}
@@ -855,7 +1285,7 @@ $("locate").onclick=async()=>{if(!navigator.geolocation){setStatus("Este navegad
 $("search").onclick=search;$("location").addEventListener("keydown",e=>{if(e.key==="Enter")search()});
 $("aiCreateClose")?.addEventListener("click",()=>$("aiCreatorDialog").close());$("aiCreateSubmit")?.addEventListener("click",createSiteWithAI);
 $("projectClose").onclick=()=>$("projectDialog").close();$("closeServicePreview").onclick=()=>$("servicePreviewDialog").close();$("closeServicePreview2").onclick=()=>$("servicePreviewDialog").close();
-renderServiceCentral();renderSalesPipeline();syncServerState();
+if(!window.__RADAR_CUSTOM_SITE_ID__){renderServiceCentral();renderSalesPipeline();syncServerState();}
 document.addEventListener("click",e=>{const g=s=>e.target.closest(s);let x;
 if(x=g("[data-open-project]")){openProjectChooser();return}
 if(x=g("[data-project]")){const d=$("projectDialog");if(d&&d.open){const key=x.dataset.project,b=projectBusiness(d);d.close();openService(key,b)}return}
@@ -864,7 +1294,8 @@ if(x=g("[data-preview-service]")){openServicePreview(x.dataset.previewService);r
 if(x=g("[data-delete-service]")){if(confirm("Apagar este projeto salvo? Esta ação não pode ser desfeita.")){try{const a=serviceProjects().filter(y=>String(y.id)!==String(x.dataset.deleteService));localStorage.setItem(SERVICE_KEY,JSON.stringify(a));renderServiceCentral();setStatus("Projeto apagado.")}catch(err){console.error(err);setStatus("Não foi possível excluir este projeto.",true)}}return}
 if(x=g("[data-ai-site]")){const b=results.find(r=>String(r.id)===String(x.dataset.aiSite));if(b){const sale=saleForBusiness(b);sale.analysis=analyze(b);sale.selectedBusiness={id:b.id,name:b.name,type:b.type,phone:b.phone,whatsapp:b.whatsapp,instagram:b.instagram,address:b.address,distance:b.distance,website:b.website||""};advanceSale(sale.id,"analyze");openAICreator(b)}return}
 if(x=g("[data-ai-prompt]")){const options=JSON.parse($("aiPromptOptions")?.dataset.options||"[]"),chosen=options.find(o=>o.id===x.dataset.aiPrompt);if(chosen){$("aiCreateBrief").value=chosen.prompt;$("aiCreateStyle").value=chosen.style;document.querySelectorAll(".ai-prompt-card").forEach(el=>el.classList.toggle("selected",el===x));const status=$("aiCreateStatus");if(status)status.textContent="Proposta inserida. Você pode editar, complementar ou substituir o texto antes de gerar."}return}
-if(x=g("[data-marketing]")){openMarketing(x.dataset.marketing);return}
+if(x=g("[data-save-lead]")){const b=results.find(r=>String(r.id)===String(x.dataset.saveLead));saveLeadFromResult(b);return}
+ if(x=g("[data-marketing]")){openMarketing(x.dataset.marketing);return}
 if(x=g("#scanRegions")){scanOpportunityRegions();return}
 if(x=g("[data-region-lat]")){here={lat:+x.dataset.regionLat,lon:+x.dataset.regionLon,label:x.dataset.regionName};saveProspectionLocation();$("location").value=x.dataset.regionName;search();return}
 if(x=g(".create")){const b=results.find(r=>r.id===x.dataset.id);if(b){const sale=saleForBusiness(b);sale.analysis=analyze(b);sale.selectedBusiness={id:b.id,name:b.name,type:b.type,phone:b.phone,whatsapp:b.whatsapp,instagram:b.instagram,address:b.address,distance:b.distance,website:b.website||""};advanceSale(sale.id,"analyze");openProjectChooser(b)}return}
@@ -935,7 +1366,10 @@ async function openServerSite(id,isDemo){
   }
 }
 const qs=new URLSearchParams(location.search),admQ=qs.get("adm"),editorQ=qs.get("editor"),sitePath=location.pathname.match(/^\/site\/(p\/)?([^/]+)\/?$/);
-if(sitePath){
+if(window.__RADAR_CUSTOM_SITE_ID__){
+  document.documentElement.classList.add("public-site-mode");
+  openServerSite(String(window.__RADAR_CUSTOM_SITE_ID__),false);
+}else if(sitePath){
   document.documentElement.classList.add("public-site-mode");
   openServerSite(decodeURIComponent(sitePath[2]),!sitePath[1]);
 }else if(admQ){
@@ -945,3 +1379,161 @@ if(sitePath){
   document.body.classList.add("visual-editor-mode");
   (async()=>{await syncServerState();const project=platforms.find(x=>String(x.id)===String(editorQ));if(project){openEditor(project,"edit");return;}document.body.innerHTML="<main style=\"font:16px system-ui;padding:40px\"><h1>Projeto não encontrado</h1><p>Não foi possível localizar este projeto no armazenamento do Radar. Volte ao painel e confira se ele foi salvo no servidor.</p><a href=\"/\">Voltar ao Radar</a></main>";})();
 }else{platforms=platforms.map(x=>norm(x));localStorage.setItem(KEY,JSON.stringify(platforms));renderPlatforms()}
+
+/* ---------- V21.20.0: Central de gerenciamento ---------- */
+let centralData=null,centralMe=null,centralUsersData=null;
+const centralMoney=v=>"R$ "+Number(v||0).toFixed(2).replace(".",",");
+function centralPeriodQuery(){
+ const from=$("centralFrom")?.value,to=$("centralTo")?.value;
+ const q=new URLSearchParams();
+ if(from&&to){q.set("from",from);q.set("to",to)}else q.set("days",$("centralDays")?.value||"30");
+ return q.toString();
+}
+async function loadCentral(){
+ const panel=$("centralPanel");if(!panel||window.__RADAR_CUSTOM_SITE_ID__)return;
+ try{
+  const meResponse=await fetch("/api/auth/me",{cache:"no-store"});
+  const me=await meResponse.json().catch(()=>({}));
+  if(meResponse.ok&&me.ok){centralMe=me;$("centralWho").textContent=`Você entrou como ${me.auth.username} · papel ${me.auth.role}${me.auth.siteIds?` · limitado a ${me.auth.siteIds.length} site(s)`:" · todos os sites"}.`;$("centralUsersWrap").hidden=me.auth.role!=="dono";if(me.auth.role==="dono"){loadCentralUsers();loadCentralAudit()}}
+  const r=await fetch("/api/admin/central?"+centralPeriodQuery(),{cache:"no-store"});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok||!d.ok)throw new Error(d.error||"Não foi possível carregar a central.");
+  centralData=d;renderCentral();
+ }catch(e){$("centralStatus").textContent="Não foi possível carregar a central agora: "+(e.message||e)}
+}
+function renderCentral(){
+ if(!centralData)return;
+ const t=centralData.totals,p=centralData.period;
+ $("centralStatus").textContent=`Período ${p.from} a ${p.to} (${p.timezone}). Receita = pedidos não cancelados; pagamento aprovado é o confirmado pelo Mercado Pago.`;
+ $("centralSummary").innerHTML=[
+  [centralMoney(t.revenue),"receita de pedidos"],[t.orders,"pedidos"],[centralMoney(t.averageTicket),"ticket médio"],
+  [`${t.cancelledOrders} (${String(t.cancellationRate).replace(".",",")}%)`,"cancelamentos"],[t.reservations,"reservas"],
+  [centralMoney(t.approvedAmount),"pagamentos aprovados"],[t.visits,"visitas aos sites"],[t.criticalStockItems,"itens em estoque crítico"],
+  [`${t.publishedSites}/${t.sites}`,"sites publicados"],
+  [(t.peakHours||[]).map(h=>`${String(h.hour).padStart(2,"0")}h (${h.orders})`).join(" · ")||"—","horários de pico"],
+ ].map(([v,l])=>`<div><strong>${esc(v)}</strong><span>${esc(l)}</span></div>`).join("");
+ const sites=centralData.sites||[];
+ $("centralSites").innerHTML=sites.length?sites.map(site=>`<article class="platform"><div><h3><label><input type="checkbox" data-central-site="${esc(site.id)}"> ${esc(site.name)}</label></h3><span class="chip">${site.published?"🟢 Publicado":"⚪ Rascunho"}</span>${site.customDomain?` <span class="chip">🌍 ${esc(site.customDomain)} · ${esc(site.domainStatus||"pendente")}</span>`:""}${site.paymentConnected?' <span class="chip">💳 Mercado Pago conectado</span>':""}</div><p>Receita <b>${centralMoney(site.orders.revenue)}</b> · ${site.orders.orders} pedido(s) · ticket ${centralMoney(site.orders.averageTicket)} · cancelados ${site.orders.cancelledOrders} (${String(site.orders.cancellationRate).replace(".",",")}%)<br>Reservas ${site.reservations.reservations} · pagamentos aprovados ${site.payments.approved} (${centralMoney(site.payments.approvedAmount)}) · pendentes ${site.payments.pending} · visitas ${site.visits}<br>Última publicação: <b>${esc(fmtDateTime(site.lastPublishedAt))}</b>${site.publishCount?` · ${site.publishCount} publicação(ões)`:""}${site.criticalStockCount?`<br>⚠️ Estoque crítico: ${site.criticalStock.map(i=>`${esc(i.name)} (${i.stock})`).join(", ")}`:""}</p></article>`).join(""):'<div class="empty">Nenhum site no seu acesso ainda.</div>';
+}
+function centralSelectedIds(){return [...document.querySelectorAll("[data-central-site]:checked")].map(el=>el.dataset.centralSite)}
+async function centralDownloadCsv(path,filename){
+ try{
+  const r=await fetch(path,{cache:"no-store"});
+  if(!r.ok){const d=await r.json().catch(()=>({}));throw new Error(d.error||"Não foi possível gerar o CSV.")}
+  const blob=await r.blob();const url=URL.createObjectURL(blob);
+  const a=document.createElement("a");a.href=url;a.download=filename;document.body.appendChild(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),4000);
+ }catch(e){alert(e.message||"Falha ao baixar o CSV.")}
+}
+async function centralBatch(action){
+ const ids=centralSelectedIds();
+ if(!ids.length){alert("Marque pelo menos um site na lista da central.");return}
+ const labels={republish:"Republicar", "verify-domains":"Verificar os domínios de",export:"Exportar"};
+ if(!confirm(`${labels[action]} ${ids.length} site(s) selecionado(s)?`))return;
+ try{
+  const r=await fetch("/api/admin/central/batch",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action,ids,confirm:true,from:$("centralFrom")?.value||undefined,to:$("centralTo")?.value||undefined,days:Number($("centralDays")?.value||30)})});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok&&!d.results)throw new Error(d.error||"O servidor não confirmou o lote.");
+  const ok=(d.results||[]).filter(x=>x.ok).length;
+  const failures=(d.results||[]).filter(x=>!x.ok).map(x=>`• ${x.id}: ${x.error}`).join("\n");
+  alert(`Lote concluído: ${ok}/${ids.length} site(s).${failures?"\n\nNão concluídos:\n"+failures:""}`);
+  if(action==="export"&&d.csv){
+   const blob=new Blob([d.csv],{type:"text/csv;charset=utf-8"});const url=URL.createObjectURL(blob);
+   const a=document.createElement("a");a.href=url;a.download="radar-sites-selecionados.csv";document.body.appendChild(a);a.click();a.remove();
+   setTimeout(()=>URL.revokeObjectURL(url),4000);
+  }
+  loadCentral();if(typeof loadPublishingPanel==="function")loadPublishingPanel();
+ }catch(e){alert(e.message||"Falha no lote.")}
+}
+async function loadCentralUsers(){
+ try{
+  const r=await fetch("/api/admin/users",{cache:"no-store"});const d=await r.json().catch(()=>({}));
+  if(!r.ok||!d.ok)throw new Error(d.error||"Não foi possível listar usuários.");
+  centralUsersData=d;
+  $("centralUserSites").innerHTML=(d.sites||[]).map(site=>`<label><input type="checkbox" data-central-user-site="${esc(site.id)}"> ${esc(site.name)}</label>`).join(" ")||'<p class="hint">Nenhum site cadastrado ainda.</p>';
+  $("centralLegacyToggle").textContent=d.legacySecretEnabled?"Desativar segredo administrativo":"Reativar segredo administrativo";
+  $("centralUsers").innerHTML=(d.users||[]).length?d.users.map(u=>`<article class="platform"><div><h3>${esc(u.name||u.username)}</h3><span class="chip">${esc(u.roleLabel)}</span> <span class="chip">${u.active?"Ativo":"Desativado"}</span></div><p>${esc(u.username)} · ${u.siteIds===null?"todos os sites":u.siteIds.length+" site(s) permitido(s)"}${u.lastLoginAt?" · último login "+esc(fmtDateTime(u.lastLoginAt)):" · nunca entrou"}</p><div class="links plat-actions"><button type="button" data-central-user-toggle="${esc(u.id)}" data-active="${u.active?"true":"false"}">${u.active?"Desativar":"Reativar"}</button><button type="button" data-central-user-reset="${esc(u.id)}">Redefinir senha</button><button type="button" data-central-user-delete="${esc(u.id)}" class="danger">Apagar</button></div></article>`).join(""):'<div class="empty">Nenhum usuário cadastrado ainda. Crie o primeiro usuário dono acima, teste o login dele e só depois desative o segredo administrativo.</div>';
+ }catch(e){$("centralUsersStatus").textContent=e.message||"Falha ao listar usuários."}
+}
+async function loadCentralAudit(){
+ try{
+  const r=await fetch("/api/admin/audit?limit=50",{cache:"no-store"});const d=await r.json().catch(()=>({}));
+  if(!r.ok||!d.ok)throw new Error(d.error||"Não foi possível carregar a auditoria.");
+  $("centralAudit").innerHTML=(d.entries||[]).length?d.entries.map(e=>`<article class="platform"><p><b>${esc(e.action)}</b> · ${esc(e.username)}${e.role?" ("+esc(e.role)+")":""} · ${esc(fmtDateTime(e.at))}${e.siteId?" · site "+esc(e.siteId):""}${e.detail?"<br>"+esc(e.detail):""}</p></article>`).join(""):'<div class="empty">Nenhuma ação registrada ainda.</div>';
+ }catch(e){$("centralAudit").innerHTML=`<p class="hint">${esc(e.message||e)}</p>`}
+}
+$("centralRefresh")?.addEventListener("click",loadCentral);
+$("centralDays")?.addEventListener("change",()=>{if($("centralFrom"))$("centralFrom").value="";if($("centralTo"))$("centralTo").value="";loadCentral()});
+$("centralCsvSales")?.addEventListener("click",()=>centralDownloadCsv("/api/admin/reports/sales.csv?"+centralPeriodQuery(),"radar-vendas.csv"));
+$("centralCsvSites")?.addEventListener("click",()=>centralDownloadCsv("/api/admin/reports/sites.csv?"+centralPeriodQuery(),"radar-sites.csv"));
+$("centralBatchRepublish")?.addEventListener("click",()=>centralBatch("republish"));
+$("centralBatchVerify")?.addEventListener("click",()=>centralBatch("verify-domains"));
+$("centralBatchExport")?.addEventListener("click",()=>centralBatch("export"));
+$("centralAuditRefresh")?.addEventListener("click",loadCentralAudit);
+$("centralLogout")?.addEventListener("click",async()=>{
+ if(!confirm("Sair do painel? Você precisará entrar de novo."))return;
+ await fetch("/api/auth/logout",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}).catch(()=>{});
+ location.reload();
+});
+$("centralChangePassword")?.addEventListener("click",async()=>{
+ if(centralMe?.auth?.kind!=="user"){alert("Você entrou pelo segredo administrativo. Para trocar senha de usuário, entre com seu usuário. O segredo se troca no Render (ADMIN_PANEL_SECRET).");return}
+ const asked=await new Promise(resolve=>{
+  const dialog=document.createElement("dialog");
+  dialog.innerHTML=`<form method="dialog" style="min-width:min(92vw,360px)"><h2 style="margin-top:0">Trocar minha senha</h2><label style="display:block;margin:10px 0">Senha atual<input id="centralPwCurrent" type="password" autocomplete="current-password" style="width:100%;padding:10px;margin-top:4px"></label><label style="display:block;margin:10px 0">Nova senha (mínimo 10 caracteres, com letras e números)<input id="centralPwNext" type="password" autocomplete="new-password" style="width:100%;padding:10px;margin-top:4px"></label><div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button type="button" id="centralPwCancel">Cancelar</button><button type="submit">Trocar senha</button></div></form>`;
+  document.body.appendChild(dialog);
+  const finish=v=>{dialog.close();dialog.remove();resolve(v)};
+  dialog.querySelector("#centralPwCancel").addEventListener("click",()=>finish(null));
+  dialog.addEventListener("cancel",()=>finish(null));
+  dialog.querySelector("form").addEventListener("submit",e=>{e.preventDefault();finish({current:dialog.querySelector("#centralPwCurrent").value,next:dialog.querySelector("#centralPwNext").value})});
+  if(typeof dialog.showModal==="function")dialog.showModal();else dialog.setAttribute("open","");
+ });
+ if(!asked||!asked.current||!asked.next)return;
+ const current=asked.current,next=asked.next;
+ const r=await fetch("/api/auth/change-password",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({currentPassword:current,newPassword:next})});
+ const d=await r.json().catch(()=>({}));
+ alert(d.message||d.error||"Senha trocada.");
+ if(r.ok)location.reload();
+});
+$("centralUserCreate")?.addEventListener("click",async()=>{
+ const role=$("centralUserRole").value;
+ const siteIds=role==="dono"||$("centralUserScope").value==="all"?null:[...document.querySelectorAll("[data-central-user-site]:checked")].map(el=>el.dataset.centralUserSite);
+ if(siteIds!==null&&!siteIds.length){alert("Marque pelo menos um site permitido ou escolha “Todos os sites”.");return}
+ const body={username:$("centralUserUsername").value.trim(),name:$("centralUserName").value.trim(),role,password:$("centralUserPassword").value,siteIds};
+ const r=await fetch("/api/admin/users",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+ const d=await r.json().catch(()=>({}));
+ if(!r.ok||!d.ok){$("centralUsersStatus").textContent=d.error||"Não foi possível criar o usuário.";return}
+ $("centralUserPassword").value="";$("centralUserUsername").value="";$("centralUserName").value="";
+ $("centralUsersStatus").textContent=`Usuário ${d.user.username} criado como ${d.user.roleLabel}. Passe a senha inicial para a pessoa por um canal seguro e peça para trocar no primeiro acesso.`;
+ loadCentralUsers();loadCentralAudit();
+});
+$("centralUsers")?.addEventListener("click",async e=>{
+ const toggle=e.target.closest("[data-central-user-toggle]"),reset=e.target.closest("[data-central-user-reset]"),del=e.target.closest("[data-central-user-delete]");
+ try{
+  if(toggle){
+   const active=toggle.dataset.active!=="true";
+   if(!confirm(active?"Reativar este usuário?":"Desativar este usuário? As sessões dele são encerradas na hora."))return;
+   const r=await fetch("/api/admin/users/"+encodeURIComponent(toggle.dataset.centralUserToggle),{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({active})});
+   const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||"Falha ao atualizar usuário.");
+  }else if(reset){
+   const password=prompt("Nova senha deste usuário (mínimo 10 caracteres, com letras e números). As sessões dele serão encerradas:");
+   if(!password)return;
+   const r=await fetch("/api/admin/users/"+encodeURIComponent(reset.dataset.centralUserReset)+"/reset-password",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password})});
+   const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||"Falha ao redefinir senha.");
+   alert(d.message||"Senha redefinida.");
+  }else if(del){
+   if(!confirm("Apagar este usuário de vez? Para só bloquear o acesso, use Desativar."))return;
+   const r=await fetch("/api/admin/users/"+encodeURIComponent(del.dataset.centralUserDelete),{method:"DELETE"});
+   const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||"Falha ao apagar usuário.");
+  }else return;
+  loadCentralUsers();loadCentralAudit();
+ }catch(err){$("centralUsersStatus").textContent=err.message||"Falha na ação."}
+});
+$("centralLegacyToggle")?.addEventListener("click",async()=>{
+ const enabled=centralUsersData?.legacySecretEnabled;
+ const body=enabled?{legacySecretEnabled:false,confirm:"DESATIVAR"}:{legacySecretEnabled:true};
+ if(enabled&&!confirm("Desativar o segredo administrativo? A partir daí, só usuários cadastrados entram. Confirme que você já criou um usuário dono e testou o login dele."))return;
+ const r=await fetch("/api/admin/auth-settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+ const d=await r.json().catch(()=>({}));
+ $("centralUsersStatus").textContent=d.message||d.error||"Configuração salva.";
+ loadCentralUsers();loadCentralAudit();
+});

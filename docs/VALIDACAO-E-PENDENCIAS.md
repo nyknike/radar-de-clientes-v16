@@ -20,8 +20,9 @@ por pedido. Evolução recomendada: RPC transacional no Supabase com chave de id
 2. **Mercado Pago:** `/api/payment/webhook` apenas registra o recebimento e responde 200;
 não valida assinatura nem consulta/atualiza o pagamento. Não tratar o retorno do checkout
 como confirmação financeira.
-3. **Domínios:** `/api/domain/connect` retorna 501; ainda não há integração com provedor
-registrador de domínios.
+3. **Domínios:** (atualizado na V21.18.0) cadastro validado/único, instruções DNS,
+verificação DNS/HTTPS e roteamento por Host implementados; comprar o domínio, criar
+o DNS no provedor do cliente e emitir o certificado na hospedagem continuam externos.
 4. **Reservas:** confirmação depende da função SQL `radar_create_reservation` e das tabelas
 configuradas em `supabase-setup.sql`.
 5. **Publicação Cloudflare:** depende de `wrangler`, token, Account ID e Pages Project reais.

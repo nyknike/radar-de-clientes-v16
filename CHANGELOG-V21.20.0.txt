@@ -1,0 +1,52 @@
+CHANGELOG — V21.20.0 (Central de gerenciamento, Fase 7)
+
+Novidades
+- Painel "🧭 Central de gerenciamento": todos os sites com vendas,
+  pedidos, ticket médio, cancelamentos, horários de pico, reservas,
+  pagamentos, visitas, publicação/domínio e estoque crítico, por
+  período selecionável (inclusivo, America/Sao_Paulo), calculados dos
+  dados reais do Radar.
+- Relatórios de vendas por período/site e exportação CSV (vendas e
+  sites) com escape correto, proteção contra fórmula e totais
+  conferindo com os pedidos de origem.
+- Visitas agregadas no site gerado: contagem por site/dia, sem
+  cookie, sem identificar pessoa, sem IP guardado, com limite de
+  1 contagem por origem+site a cada 30 segundos e teto diário.
+- Ações em lote com confirmação explícita e resultado por item:
+  republicar selecionados, verificar domínios e exportar CSV.
+- Usuários e permissões: dono, gerente, atendente e visualizador,
+  com limite opcional por site. Login por usuário/senha (scrypt com
+  salt, política mínima, bloqueio de força bruta, sessão com token
+  só como hash, expiração, logout, cookie HttpOnly/SameSite e Secure
+  em HTTPS). Troca/redefinição de senha e desativação encerram as
+  sessões; usuário desativado não entra.
+- Permissões aplicadas no servidor em todas as rotas administrativas
+  (sites, estado do painel, pedidos, estoque, pagamentos, reservas,
+  leads, publicação/domínios, IA, integrações, usuários, auditoria,
+  central, relatórios e lote), com 403 para ação ou site sem acesso
+  e listas/estado filtrados para usuário limitado.
+- Migração segura: o segredo administrativo atual continua como dono
+  até o dono criar usuários e desativar o segredo na Central
+  (confirmação reforçada e exigência de dono ativo; reversível por
+  um dono). Nada é desativado automaticamente.
+- Auditoria mínima de ações administrativas sensíveis (quem, ação,
+  site, quando), sem senhas/tokens.
+- Módulos lib/auth.js e lib/reports.js (+ cópias auth.js/reports.js
+  na raiz para o formato achatado de implantação).
+- Usuários/sessões/auditoria/visitas no estado existente
+  (radar_state); nenhum SQL novo e nenhuma variável obrigatória nova.
+
+Correção
+- limitIntake: um comentário na mesma linha engolia a chamada .json()
+  da resposta 429 (a requisição ficava sem resposta ao passar do
+  limite). Agora responde 429 com a mensagem, como pretendido.
+
+Sem mudanças
+- style.css idêntico ao da V21.19.0; design original preservado.
+- Carrinho, pedidos, estoque, pagamentos Mercado Pago, reservas,
+  editor/autosave/histórico, publicação/domínios e leads sem
+  alteração de comportamento além das permissões e da visita
+  agregada no site gerado (só a versão do gerador sobe para
+  V21.20.0). Preço brasileiro "49,90" continua sem virar NaN.
+- Sites já publicados mantêm o código antigo até republicar (a
+  contagem de visitas só começa nos sites republicados).

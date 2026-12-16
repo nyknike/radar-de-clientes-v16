@@ -1,0 +1,33 @@
+CHANGELOG — V21.19.0 (Radar comercial inteligente, Fase 6)
+
+Novidades
+- Painel "Radar comercial — Leads": cadastro manual de empresas,
+  importação de lista colada/CSV com deduplicação e erros por linha,
+  e botão "Salvar como lead" nos resultados da busca.
+- Análise de presença digital 0–100 transparente e explicável, só dos
+  dados cadastrados/confirmados ("não informado" ≠ ausência).
+- Oportunidades comerciais derivadas do cadastro, prioridade
+  alta/média/baixa com motivos e ajuste manual.
+- Pipeline de status (novo → contatado → respondeu → proposta →
+  fechou/perdeu/não abordar) e histórico de contatos manual com
+  próximo passo/data.
+- Criar site pré-preenchido a partir do lead: rascunho vinculado,
+  sem publicar sozinho e sem inventar produtos/preços.
+- Busca/filtros/ordenação de leads; resumo por IA opcional com
+  allowlist no servidor (CRM funciona sem IA).
+- Rotas administrativas /api/admin/leads (listar com filtros, criar,
+  importar, editar, apagar, contatos, create-site, ai-summary);
+  /api/health ganha o resumo de leads.
+- Módulo lib/leads.js (+ cópia leads.js na raiz para o formato
+  achatado de implantação, mesmo padrão dos demais módulos).
+- Leads persistidos no estado existente (radar_state.leads);
+  nenhum SQL novo.
+
+Sem mudanças
+- style.css idêntico ao da V21.18.0; design original preservado.
+- Carrinho, pedidos, estoque, pagamentos Mercado Pago, reservas,
+  editor/autosave/histórico, publicação/domínios e site gerado sem
+  alteração de comportamento (só a versão do gerador sobe para
+  V21.19.0).
+- Nenhum scraping, nenhuma coleta de plataformas e nenhum contato
+  automático: abordagem continua manual.

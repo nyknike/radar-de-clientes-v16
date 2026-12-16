@@ -69,7 +69,9 @@ test("site gerado tem scripts fechados e sintaticamente válidos (carrinho/pedid
   const html = fullDoc(project);
   assert.equal(html.includes("<\\/script>"), false, "fechamento de script escapado no HTML gerado");
   const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
-  assert.equal(scripts.length, 2, "esperados os scripts de reservas e do carrinho");
+  assert.equal(scripts.length, 3, "esperados os scripts de reservas, do carrinho e de visita agregada");
+  assert.match(scripts[2], /\/api\/public\/site-visit/, "visita agregada sem cookie no site gerado");
+  assert.equal(scripts[2].includes("document.cookie"), false);
   for (const script of scripts) new vm.Script(script); // lança se houver erro de sintaxe
   assert.match(scripts[1], /data-cart-add/);
   assert.match(scripts[1], /\/api\/intake\/orders/);
