@@ -1,0 +1,54 @@
+CHANGELOG — V21.17.0 (Fase 4: Editor de sites avançado)
+Base: V21.16.0 (53 testes). Design original preservado: style.css
+idêntico ao da V21.15.0/V21.16.0 (conferido com cmp); nenhum CSS novo.
+
+JÁ EXISTIA (não reimplementado)
+- Editor visual em abas com prévia ao vivo celular/computador, cores,
+  fonte, tamanhos, propostas de design, galeria com upload, edição
+  manual (textos/posições/galeria/ordem de seções na UI), IA de edição
+  com chave no servidor, rolagem/toque no celular (V21.14.1).
+
+NOVO
+- lib/editor.js (+ cópia editor.js na raiz, padrão de fallback):
+  orderedSections/moveItem/toggleSection, galeria normalizada (máx.
+  12), snapshots de histórico com limite de quantidade (10) e tamanho
+  (~1,5 MB), sanitizeAiPatch (allowlist da IA).
+- Salvamento automático no editor: debounce de 1,2 s após qualquer
+  edição (input/change/ações/galeria/IA), indicador #autosaveStatus no
+  rodapé; publicar continua manual. Salvamento manual também registra
+  histórico.
+- Aba Histórico: lista de versões com restaurar; restaurar guarda a
+  atual ("Antes de restaurar"); IA guarda "Antes da edição com IA";
+  abrir o editor semeia "Versão ao abrir o editor".
+- Site gerado respeita a ordem das seções (reorderSiteSections) e o
+  liga/desliga explícito de galeria/avaliações/equipe; checkbox
+  "Mostrar" por seção na Edição manual.
+- Fonte dos títulos (headingFont) e cor do título (titleColor) no
+  editor e no CSS gerado; fontes Arial, Palatino Linotype e Segoe UI.
+- Galeria com ↑/↓ também na aba Estilo visual.
+- Prévia celular/computador com estado ativo e larguras rotuladas.
+- IA: prompt e allowlist ampliados (headingFont, titleColor,
+  heroTextAlign, bannerPositionX/Y, titleOffsetX/Y, sections); a
+  validação manual do servidor foi substituída por sanitizeAiPatch.
+  Cliente aplica os campos novos e salva rascunho automático.
+- package.json/package-lock, VERSION.txt, UI, /api/health: V21.17.0.
+  npm run check inclui lib/editor.js e editor.js.
+
+TESTES
+- 6 novos em test/editor.test.js (seções/mover/toggle; galeria;
+  histórico limitado + restaurar; allowlist da IA descartando
+  HTML/chave/cor inválida; site gerado com cores/fonte de títulos/
+  ordem/presença de seções e preço 49,90; autosave/histórico/prévia/
+  rolagem estruturais).
+- Suíte completa: 59/59 (53 anteriores + 6 novos), repetida do zip
+  extraído; smoke HTTP local inclusive em cópia achatada sem
+  lib//config/.
+
+NÃO TESTADO DE VERDADE
+- Celular real: autosave, histórico/restaurar, reordenar seções e
+  prévia foram testados por unidade/estrutura e site gerado, não com
+  toque em aparelho.
+- IA real (OpenRouter): nenhum chamado real foi feito; a allowlist foi
+  testada por unidade com patch simulado, incluindo campos maliciosos.
+- Sincronização do histórico entre dois aparelhos ao mesmo tempo
+  (vale a regra atual de updatedAt do estado compartilhado).

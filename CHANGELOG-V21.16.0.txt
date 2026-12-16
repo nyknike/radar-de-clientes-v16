@@ -1,0 +1,64 @@
+CHANGELOG — V21.16.0 (Fase 3: Sistema de reservas completo)
+Base: V21.15.0 (44 testes). Design original preservado: style.css
+idêntico ao da V21.15.0 (conferido com cmp); painel reusa as classes
+existentes de admin.html.
+
+JÁ EXISTIA (não reimplementado)
+- GET /api/public/booking-availability (horários livres, capacidade/mesas)
+- POST /api/intake/reservations via RPC radar_create_reservation
+  (lock por horário, capacidade, mesa única por horário)
+- POST /api/public/reservations/cancel com token
+- Painel: horários/mesas (criar, editar, ativar/desativar), aba Reservas
+  com troca de estado
+
+NOVO
+- lib/bookings.js (+ cópia bookings.js na raiz, padrão de fallback):
+  normalizeBookingSettings, bookingWindowCheck (passado/antecedência/
+  dias à frente), validateReservationPeople, buildDayCalendar.
+- Estado: bookingSettings por site em radar_state (limites).
+- POST /api/public/reservations/reschedule: remarcação do cliente com
+  token, via RPC radar_reschedule_reservation (transacional; conflito
+  recusa e mantém a original; mesmo código/token).
+- PATCH /api/admin/reservations/:id estendido: edição/remarcação no
+  painel (nome/contato/e-mail/pessoas/data/horário/mesa/observações)
+  com a mesma RPC; troca só de estado continua como antes.
+- GET /api/admin/booking-calendar?siteId&date: visão do dia (horário x
+  reservas x lugares/mesas livres, bloqueio, lotação, resumo).
+- PATCH /api/admin/booking-slots/block: bloquear/liberar horário ou dia.
+- GET/PUT /api/admin/booking-settings: limites do estabelecimento.
+- Disponibilidade e intake aplicam os limites; intake envia os limites
+  à RPC com fallback para a assinatura antiga se o SQL novo ainda não
+  foi rodado (PGRST202). Agendamento sem campo "people" assume 1, como
+  antes. Cancelamento agora também atualiza o espelho no estado.
+- supabase-v21.16.0.sql: radar_create_reservation com parâmetros
+  opcionais de limite + nova radar_reschedule_reservation
+  (service_role apenas). NÃO executado em banco real nesta preparação.
+- Site gerado (fullDoc) e página pública /site/:id: horários reais por
+  disponibilidade, escolha de mesa, código+token na confirmação e
+  formulários de remarcar/cancelar com token.
+- Painel (admin.html/admin.js): calendário do dia com bloqueio,
+  formulário de limites e remarcação inline no cartão da reserva.
+- Limite anti-abuso de intake/remarcação/cancelamento: 12 -> 30/min por
+  IP (os três fluxos dividem o mesmo balde).
+- package.json/package-lock, VERSION.txt, UI, /api/health: V21.16.0.
+  npm run check inclui lib/bookings.js e bookings.js.
+
+TESTES
+- 9 novos em test/reservations.test.js (unidade de limites/janela/
+  calendário; capacidade e estouro; remarcação liberando o antigo uma
+  vez; conflito mantendo a original; token errado; cancelamento após
+  remarcação; mesa duplicada; troca de mesa e lugares; limites de
+  pessoas/horário/antecedência; calendário, bloqueio de horário/dia e
+  edição no painel; site gerado/painel/SQL estruturais) com mock local
+  do Supabase (PostgREST + RPC com a mesma semântica do SQL).
+- Suíte completa: 53/53 (44 anteriores + 9 novos), repetida do zip
+  extraído; smoke HTTP local inclusive em cópia achatada sem
+  lib//config/. Preço brasileiro 49,90 segue sem virar NaN (regressão).
+
+NÃO TESTADO DE VERDADE
+- Supabase real: o SQL novo não foi executado; a semântica foi testada
+  contra mock local que espelha as funções. Conferir tabelas/funções e
+  rodar supabase-v21.16.0.sql antes de valer em produção.
+- Celular real (aba de reserva, remarcação e calendário no painel).
+- Concorrência real de duas remarcações simultâneas no Postgres
+  (locks estão no SQL, mas só o banco real prova).

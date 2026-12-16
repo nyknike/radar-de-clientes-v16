@@ -1,4 +1,4 @@
-# Estrutura do Radar de Clientes V21.15.0
+# Estrutura do Radar de Clientes V21.17.0
 
 ## Aplicação
 - `lib/payments.js` (+ cópia `payments.js` na raiz): Mercado Pago por restaurante — criptografia de credenciais, Pix/Checkout Pro, assinatura de webhook.

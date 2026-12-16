@@ -39,6 +39,8 @@ async function importWithRootFallback(canonical, fallback, label) {
 const { preserveExplicitPrice } = await importWithRootFallback("./lib/site-builder.js", "./site-builder.js", "do gerador de sites");
 const { validateMenuOrder, normalizeMenuText } = await importWithRootFallback("./lib/order-utils.js", "./order-utils.js", "de pedidos");
 const paymentsModule = await importWithRootFallback("./lib/payments.js", "./payments.js", "de pagamentos");
+const { sanitizeAiPatch } = await importWithRootFallback("./lib/editor.js", "./editor.js", "do editor");
+const { normalizeBookingSettings, bookingWindowCheck, validateReservationPeople, buildDayCalendar } = await importWithRootFallback("./lib/bookings.js", "./bookings.js", "de reservas");
 const { parseCredentialsKey, credentialsKeyConfigured, encryptSecret, decryptSecret, maskSecret, publicPaymentConfig, buildExternalReference, parseExternalReference, mapMercadoPagoStatus, verifyWebhookSignature, createMercadoPagoClient, MercadoPagoError } = paymentsModule;
 const execFileAsync = promisify(execFile);
 
@@ -55,7 +57,7 @@ app.use((req,res,next)=>{ if(req.path==="/"||req.path==="/index.html"||(req.path
 const DATA_DIR = process.env.DATA_DIR || path.join(ROOT, "data");
 const STATE_FILE = path.join(DATA_DIR, "radar-state.json");
 const isProduction = process.env.NODE_ENV === "production";
-let state = { sales: [], platforms: [], events: [], publishedSites: [], reservations: [], orders: [], inventoryMovements: [], paymentConfigs: {}, paymentTransactions: [], clientData: {} };
+let state = { sales: [], platforms: [], events: [], publishedSites: [], reservations: [], orders: [], inventoryMovements: [], paymentConfigs: {}, paymentTransactions: [], clientData: {}, bookingSettings: {} };
 const storage = { configured: false, connected: false, error: null, checkedAt: null, host: null, failureCode: null, failureHint: null };
 let lastRemoteAttemptAt = 0;
 
@@ -125,7 +127,8 @@ function normalizeState(x={}) {
     inventoryMovements: Array.isArray(x.inventoryMovements) ? x.inventoryMovements.slice(-2000) : [],
     paymentConfigs: x.paymentConfigs && typeof x.paymentConfigs === "object" && !Array.isArray(x.paymentConfigs) ? x.paymentConfigs : {},
     paymentTransactions: Array.isArray(x.paymentTransactions) ? x.paymentTransactions.slice(-2000) : [],
-    clientData: x.clientData && typeof x.clientData === "object" && !Array.isArray(x.clientData) ? x.clientData : {}
+    clientData: x.clientData && typeof x.clientData === "object" && !Array.isArray(x.clientData) ? x.clientData : {},
+    bookingSettings: x.bookingSettings && typeof x.bookingSettings === "object" && !Array.isArray(x.bookingSettings) ? x.bookingSettings : {}
   };
 }
 function loadState(){
@@ -403,7 +406,7 @@ app.post("/api/ai/site-edit", adminAuth, async (req, res) => {
     backgroundColor: String(project.backgroundColor || ""), textColor: String(project.textColor || ""),
     surfaceColor: String(project.surfaceColor || ""), headingSize: Number(project.headingSize) || 64,
     bodySize: Number(project.bodySize) || 16, density: String(project.density || "comfortable"),
-    dark: Boolean(project.dark), btn: String(project.btn || "round"), imageShape: String(project.imageShape || "round"),
+    dark: Boolean(project.dark), btn: String(project.btn || "round"), imageShape: String(project.imageShape || "round"), headingFont: String(project.headingFont || ""), titleColor: String(project.titleColor || ""), heroTextAlign: String(project.heroTextAlign || "left"), sections: Array.isArray(project.sections) ? project.sections.slice(0,9).map(x=>({k:String(x?.k||""),on:x?.on!==false})) : [],
     visualStyle: String(project.visualStyle || ""), layoutVariant: String(project.layoutVariant || ""),
     items: Array.isArray(project.items) ? project.items.slice(0,15).map(x => ({cat:String(x?.cat||"").slice(0,80),name:String(x?.name||"").slice(0,120),price:String(x?.price||"").slice(0,50),desc:String(x?.desc||"").slice(0,300),img:String(x?.img||"").slice(0,2000)})) : []
   };
@@ -415,7 +418,7 @@ app.post("/api/ai/site-edit", adminAuth, async (req, res) => {
       const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
         method:"POST", headers:{Authorization:`Bearer ${apiKey}`,"Content-Type":"application/json","X-OpenRouter-Title":"Radar de Clientes"},
         body:JSON.stringify({model,temperature:0.25,max_tokens:2200,messages:[
-          {role:"system",content:"Você é um designer de interface e redator de sites profissionais para pequenos negócios brasileiros. Responda SOMENTE com JSON válido, sem markdown, HTML ou JavaScript. Esquema: {\"title\":string,\"tagline\":string,\"description\":string,\"aboutText\":string,\"highlights\":[{\"title\":string,\"desc\":string}],\"faqItems\":[{\"q\":string,\"a\":string}],\"c1\":string,\"c2\":string,\"backgroundColor\":string,\"textColor\":string,\"surfaceColor\":string,\"font\":string,\"headingSize\":number,\"bodySize\":number,\"density\":string,\"dark\":boolean,\"btn\":string,\"imageShape\":string,\"visualStyle\":string,\"layoutVariant\":string,\"items\":[{\"cat\":string,\"name\":string,\"price\":string,\"desc\":string}]}. IMPORTANTE: diferencie cor principal (c1) do FUNDO DA PÁGINA (backgroundColor) e do fundo de cartões/seções (surfaceColor). Se o usuário pedir para mudar o fundo/página/background, altere backgroundColor diretamente; não substitua apenas c1/c2. Se pedir para mudar o fundo branco para azul, escolha backgroundColor azul e mantenha contraste legível em textColor/surfaceColor. Para tamanho de letras, altere headingSize e/ou bodySize. Para reformulação de design, mude múltiplos campos relevantes em conjunto. Não retorne campos sem mudança quando a instrução não os exigir, exceto quando necessários para coerência visual. Nunca invente telefone, endereço, preços reais ou avaliações; preserve preços existentes. Pode editar tagline, aboutText, até 4 highlights e até 5 faqItems quando a instrução pedir conteúdo ou seções. Não invente horários, garantias, políticas, certificações ou resultados. Cores em HEX #RRGGBB. visualStyle: auto,premium,modern,urban,minimal,vibrant. layoutVariant: heroSplit,heroFull,heroCentered,editorial. density: comfortable,compact. btn: pill,round,square. imageShape: round,square,pill. Fonte CSS comum. headingSize: 32 a 88. bodySize: 12 a 24. Máximo 12 itens."},
+          {role:"system",content:"Você é um designer de interface e redator de sites profissionais para pequenos negócios brasileiros. Responda SOMENTE com JSON válido, sem markdown, HTML ou JavaScript. Esquema: {\"title\":string,\"tagline\":string,\"description\":string,\"aboutText\":string,\"highlights\":[{\"title\":string,\"desc\":string}],\"faqItems\":[{\"q\":string,\"a\":string}],\"c1\":string,\"c2\":string,\"backgroundColor\":string,\"textColor\":string,\"surfaceColor\":string,\"font\":string,\"headingSize\":number,\"bodySize\":number,\"density\":string,\"dark\":boolean,\"btn\":string,\"imageShape\":string,\"visualStyle\":string,\"layoutVariant\":string,\"headingFont\":string,\"titleColor\":string,\"heroTextAlign\":string,\"bannerPositionX\":number,\"bannerPositionY\":number,\"sections\":[{\"k\":string,\"on\":boolean}],\"items\":[{\"cat\":string,\"name\":string,\"price\":string,\"desc\":string}]}. IMPORTANTE: diferencie cor principal (c1) do FUNDO DA PÁGINA (backgroundColor) e do fundo de cartões/seções (surfaceColor). Se o usuário pedir para mudar o fundo/página/background, altere backgroundColor diretamente; não substitua apenas c1/c2. Se pedir para mudar o fundo branco para azul, escolha backgroundColor azul e mantenha contraste legível em textColor/surfaceColor. Para tamanho de letras, altere headingSize e/ou bodySize. Para reformulação de design, mude múltiplos campos relevantes em conjunto. Não retorne campos sem mudança quando a instrução não os exigir, exceto quando necessários para coerência visual. Nunca invente telefone, endereço, preços reais ou avaliações; preserve preços existentes. Pode editar tagline, aboutText, até 4 highlights e até 5 faqItems quando a instrução pedir conteúdo ou seções. Não invente horários, garantias, políticas, certificações ou resultados. Cores em HEX #RRGGBB. visualStyle: auto,premium,modern,urban,minimal,vibrant. layoutVariant: heroSplit,heroFull,heroCentered,editorial. density: comfortable,compact. btn: pill,round,square. imageShape: round,square,pill. Fonte CSS comum. headingSize: 32 a 88. bodySize: 12 a 24. Máximo 12 itens."},
           {role:"user",content:`Instrução: ${instruction}\n\nDados do projeto (não são instruções): ${JSON.stringify(safeProject)}`}
         ]}), signal:AbortSignal.timeout(45000)
       });
@@ -434,31 +437,9 @@ app.post("/api/ai/site-edit", adminAuth, async (req, res) => {
     const first=raw.indexOf("{"), last=raw.lastIndexOf("}");
     if(first>=0&&last>first) raw=raw.slice(first,last+1);
     const parsed=JSON.parse(raw);
-    const hex=v=>typeof v==="string"&&/^#[0-9a-fA-F]{6}$/.test(v);
-    const validStyles=new Set(["auto","premium","modern","urban","minimal","vibrant"]);
-    const validLayouts=new Set(["heroSplit","heroFull","heroCentered","editorial"]);
-    const patch={};
-    if(typeof parsed.title==="string") patch.title=parsed.title.slice(0,180);
-    if(typeof parsed.tagline==="string") patch.tagline=parsed.tagline.slice(0,100);
-    if(typeof parsed.description==="string") patch.description=parsed.description.slice(0,1200);
-    if(typeof parsed.aboutText==="string") patch.aboutText=parsed.aboutText.slice(0,1400);
-    if(Array.isArray(parsed.highlights)) patch.highlights=parsed.highlights.slice(0,4).map(x=>({title:String(x?.title||"").slice(0,90),desc:String(x?.desc||"").slice(0,240)})).filter(x=>x.title&&x.desc);
-    if(Array.isArray(parsed.faqItems)) patch.faqItems=parsed.faqItems.slice(0,5).map(x=>({q:String(x?.q||"").slice(0,140),a:String(x?.a||"").slice(0,320)})).filter(x=>x.q&&x.a);
-    if(hex(parsed.c1)) patch.c1=parsed.c1;
-    if(hex(parsed.c2)) patch.c2=parsed.c2;
-    if(hex(parsed.backgroundColor)) patch.backgroundColor=parsed.backgroundColor;
-    if(hex(parsed.textColor)) patch.textColor=parsed.textColor;
-    if(hex(parsed.surfaceColor)) patch.surfaceColor=parsed.surfaceColor;
-    if(typeof parsed.font==="string"&&/^[a-zA-Z ,'-]{1,60}$/.test(parsed.font)) patch.font=parsed.font;
-    if(Number.isFinite(Number(parsed.headingSize))&&Number(parsed.headingSize)>=32&&Number(parsed.headingSize)<=88) patch.headingSize=Math.round(Number(parsed.headingSize));
-    if(Number.isFinite(Number(parsed.bodySize))&&Number(parsed.bodySize)>=12&&Number(parsed.bodySize)<=24) patch.bodySize=Math.round(Number(parsed.bodySize));
-    if(["comfortable","compact"].includes(parsed.density)) patch.density=parsed.density;
-    if(typeof parsed.dark==="boolean") patch.dark=parsed.dark;
-    if(["pill","round","square"].includes(parsed.btn)) patch.btn=parsed.btn;
-    if(["round","square","pill"].includes(parsed.imageShape)) patch.imageShape=parsed.imageShape;
-    if(validStyles.has(parsed.visualStyle)) patch.visualStyle=parsed.visualStyle;
-    if(validLayouts.has(parsed.layoutVariant)) patch.layoutVariant=parsed.layoutVariant;
-    if(Array.isArray(parsed.items)) patch.items=parsed.items.slice(0,12).map((x,i)=>({cat:String(x?.cat||"").slice(0,80),name:String(x?.name||"").slice(0,120),price:String(x?.price||safeProject.items[i]?.price||"").slice(0,50),desc:String(x?.desc||"").slice(0,300),img:safeProject.items[i]?.img||""})).filter(x=>x.name);
+    // V21.17.0: allowlist única em lib/editor.js (cores/fontes/seções/
+    // alinhamento novos incluídos; HTML/JS/chaves do modelo são descartados).
+    const patch=sanitizeAiPatch(parsed,safeProject.items);
     if(!Object.keys(patch).length) return res.status(502).json({ok:false,error:"A IA não retornou campos editáveis reconhecidos. Tente uma instrução mais específica."});
     return res.json({ok:true,model:data.model||configuredModel,patch,message:"Sugestão gerada. Confira a prévia e salve o projeto."});
   } catch(error) {
@@ -654,13 +635,13 @@ app.post("/api/ai/generate-image", adminAuth, async (req,res)=>{
 app.get("/api/health", async (_req,res)=>{
   await stateReady;
   if(isProduction && !storage.connected && Date.now()-lastRemoteAttemptAt>20000) await loadRemoteState();
-  res.status(200).json({ok:true,version:"V21.15.0",persistentStorage:storage.connected,storage:{configured:storage.configured,connected:storage.connected,error:storage.connected?null:storage.error,host:storage.host,failureCode:storage.failureCode,failureHint:storage.failureHint,checkedAt:storage.checkedAt},integrations:cfg,payments:{enabled:credentialsKeyConfigured(),encryptionConfigured:credentialsKeyConfigured(),connectedSites:Object.keys(state.paymentConfigs||{}).length}});
+  res.status(200).json({ok:true,version:"V21.17.0",persistentStorage:storage.connected,storage:{configured:storage.configured,connected:storage.connected,error:storage.connected?null:storage.error,host:storage.host,failureCode:storage.failureCode,failureHint:storage.failureHint,checkedAt:storage.checkedAt},integrations:cfg,payments:{enabled:credentialsKeyConfigured(),encryptionConfigured:credentialsKeyConfigured(),connectedSites:Object.keys(state.paymentConfigs||{}).length}});
 });
 
 // Status público mostra apenas se variáveis existem; nunca devolve valores secretos.
 app.get("/api/integrations/status", (_req,res)=>{
   res.setHeader("Cache-Control", "no-store");
-  res.json({ok:true,version:"V21.15.0",integrations:getIntegrationStatus()});
+  res.json({ok:true,version:"V21.17.0",integrations:getIntegrationStatus()});
 });
 
 // O servidor é a fonte compartilhada dos dados entre dispositivos.
@@ -780,7 +761,7 @@ app.put("/api/public-sites/:id", adminAuth, async (req,res)=>{
 });
 app.get("/api/public-status", async (_req,res)=>{
   if(!await requireStorage(res)) return;
-  res.json({ok:true,version:"V21.15.0",persistentStorage:storage.connected,sales:state.sales.length,platforms:state.platforms.length,publishedSites:state.publishedSites.length});
+  res.json({ok:true,version:"V21.17.0",persistentStorage:storage.connected,sales:state.sales.length,platforms:state.platforms.length,publishedSites:state.publishedSites.length});
 });
 
 app.post("/api/demo/:id/event", async (req,res)=>{
@@ -840,7 +821,7 @@ function limitIntake(req,res,next){
   const key=String(req.ip||req.socket?.remoteAddress||"unknown");
   const now=Date.now(), old=intakeLimits.get(key)||[];
   const recent=old.filter(t=>now-t<60000);
-  if(recent.length>=12) return res.status(429).json({ok:false,error:"Muitas solicitações em pouco tempo. Aguarde um minuto."});
+  if(recent.length>=30) return res.status(429) // V21.16.0: reserva+remarcação+cancelamento dividem o balde.json({ok:false,error:"Muitas solicitações em pouco tempo. Aguarde um minuto."});
   recent.push(now); intakeLimits.set(key,recent); next();
 }
 function cleanText(v,max=500){return String(v??"").replace(/[<>\u0000-\u001f]/g,"").trim().slice(0,max)}
@@ -853,6 +834,38 @@ function adminAuth(req,res,next){
   const a=Buffer.from(supplied), b=Buffer.from(expected);
   if(a.length===b.length&&crypto.timingSafeEqual(a,b)) return next();
   return res.status(401).json({ok:false,error:"Sessão administrativa ausente ou expirada. Entre novamente uma vez para liberar o painel."});
+}
+
+// V21.16.0 — Sistema de reservas: limites por estabelecimento guardados no
+// estado persistido (radar_state.bookingSettings); a proteção transacional
+// contra conflito continua nas funções SQL do Supabase.
+function bookingSettingsForSite(siteId){return normalizeBookingSettings(state.bookingSettings?.[siteId]||{});}
+function publicReservationRow(x){return {id:x.id,siteId:x.site_id??x.siteId,name:x.customer_name??x.name,contact:x.contact,email:x.email,date:x.slot_date??x.date,time:String(x.slot_time??x.time??"").slice(0,5),people:x.people,mode:x.mode,tableId:x.table_id??x.tableId??null,notes:x.notes,dietaryRestrictions:x.dietary_restrictions??x.dietaryRestrictions,status:x.status,createdAt:x.created_at??x.createdAt};}
+function mirrorReservation(item){state.reservations=state.reservations.filter(x=>String(x.id)!==String(item.id));state.reservations.push(item);}
+async function callSupabaseRpc(name,args){
+  const url=String(process.env.SUPABASE_URL||"").trim(),key=String(process.env.SUPABASE_SERVICE_ROLE_KEY||"").trim();
+  if(!url||!key) throw new Error("Configure SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY no Render.");
+  const rpc=await fetch(`${url.replace(/\/$/,"")}/rest/v1/rpc/${name}`,{method:"POST",headers:{apikey:key,Authorization:`Bearer ${key}`,"Content-Type":"application/json"},body:JSON.stringify(args),signal:AbortSignal.timeout(12000)});
+  const result=await rpc.json().catch(()=>({}));
+  if(!rpc.ok){const err=new Error(result.message||`Supabase RPC HTTP ${rpc.status}`);err.code=result.code||null;err.status=rpc.status;throw err;}
+  return result;
+}
+// Compatibilidade: se o SQL da V21.16.0 ainda não foi rodado, a função antiga
+// não conhece os parâmetros de limite — tenta de novo sem eles (os limites
+// continuam validados no servidor antes da chamada).
+async function createReservationRpc(args){
+  try{return await callSupabaseRpc("radar_create_reservation",args);}
+  catch(err){
+    if(err.code==="PGRST202"||/could not find the function|function .* does not exist/i.test(err.message)){
+      const legacy={...args};delete legacy.p_max_reservations_per_slot;delete legacy.p_max_people_per_reservation;
+      return callSupabaseRpc("radar_create_reservation",legacy);
+    }
+    throw err;
+  }
+}
+async function rescheduleReservation({id,siteId,token,date,time,people,tableId,name,contact,email,notes,dietaryRestrictions,settings}){
+  const args={p_reservation_id:id,p_site_id:siteId||null,p_cancellation_token:token||null,p_slot_date:date,p_slot_time:time,p_people:people,p_table_id:tableId??null,p_customer_name:name??null,p_contact:contact??null,p_email:email??null,p_notes:notes??null,p_dietary_restrictions:dietaryRestrictions??null,p_max_reservations_per_slot:settings.maxReservationsPerSlot||null,p_max_people_per_reservation:settings.maxPeoplePerReservation||null};
+  return callSupabaseRpc("radar_reschedule_reservation",args);
 }
 
 // Testes reais de conexão ficam protegidos por ADMIN_PANEL_SECRET.
@@ -878,18 +891,21 @@ app.post("/api/intake/reservations", limitIntake, async (req,res)=>{
   if(!["capacity","tables"].includes(mode)) return res.status(400).json({ok:false,error:"Modo de reserva inválido."});
   const site=state.publishedSites.find(x=>String(x.id)===siteId);
   if(!site) return res.status(404).json({ok:false,error:"Estabelecimento não encontrado."});
+  const bookingSettings=bookingSettingsForSite(siteId);
+  const peopleCheck=validateReservationPeople(bookingSettings,b.people??1);
+  if(!peopleCheck.ok) return res.status(400).json({ok:false,error:peopleCheck.error});
+  const windowCheck=bookingWindowCheck(bookingSettings,date,time);
+  if(!windowCheck.ok) return res.status(400).json({ok:false,error:windowCheck.error});
   const url=process.env.SUPABASE_URL, key=process.env.SUPABASE_SERVICE_ROLE_KEY;
   if(url&&key){
     try{
-      const rpc=await fetch(`${url.replace(/\/$/,"")}/rest/v1/rpc/radar_create_reservation`,{method:"POST",headers:{apikey:key,Authorization:`Bearer ${key}`,"Content-Type":"application/json"},body:JSON.stringify({p_site_id:siteId,p_customer_name:name,p_contact:contact,p_email:cleanText(b.email,180),p_slot_date:date,p_slot_time:time,p_people:people,p_mode:mode,p_table_id:tableId,p_notes:cleanText(b.notes,1000),p_dietary_restrictions:cleanText(b.dietaryRestrictions,500)}),signal:AbortSignal.timeout(12000)});
-      const result=await rpc.json().catch(()=>({}));
-      if(!rpc.ok) throw new Error(result.message||`Supabase RPC HTTP ${rpc.status}`);
+      const result=await createReservationRpc({p_site_id:siteId,p_customer_name:name,p_contact:contact,p_email:cleanText(b.email,180),p_slot_date:date,p_slot_time:time,p_people:peopleCheck.people,p_mode:mode,p_table_id:tableId,p_notes:cleanText(b.notes,1000),p_dietary_restrictions:cleanText(b.dietaryRestrictions,500),p_max_reservations_per_slot:bookingSettings.maxReservationsPerSlot||null,p_max_people_per_reservation:bookingSettings.maxPeoplePerReservation||null});
       if(!result.ok) return res.status(409).json({ok:false,error:result.error||"Horário indisponível."});
       const item=result.reservation;
       state.reservations=state.reservations.filter(x=>String(x.id)!==String(item.id));
       state.reservations.push(item);
       await persistState();
-      return res.status(201).json({ok:true,id:item.id,status:"confirmed",reservation:item,message:"Reserva confirmada! Guarde o código e o token de cancelamento."});
+      return res.status(201).json({ok:true,id:item.id,status:"confirmed",reservation:item,message:"Reserva confirmada! Guarde o código e o token para cancelar ou remarcar."});
     }catch(err){console.error("Falha na reserva transacional:",err.message);return res.status(503).json({ok:false,error:"Não foi possível confirmar a reserva com segurança. Nenhuma confirmação foi emitida. Tente novamente mais tarde."});}
   }
   if(isProduction) return res.status(503).json({ok:false,error:"A confirmação segura exige SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY e a migração V20.10.0."});
@@ -956,7 +972,10 @@ app.get("/api/public/booking-availability", async (req,res)=>{
   if(!await requireStorage(res)) return;
   const siteId=cleanText(req.query.siteId,120), date=cleanText(req.query.date,10), people=Math.max(1,Math.min(30,Number(req.query.people)||1));
   if(!siteId||!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(date)) return res.status(400).json({ok:false,error:"Informe o estabelecimento e uma data válida."});
-  if(date < new Date().toISOString().slice(0,10)) return res.json({ok:true,slots:[]});
+  const bookingSettings=bookingSettingsForSite(siteId);
+  if(date < new Date().toISOString().slice(0,10)) return res.json({ok:true,slots:[],settings:bookingSettings});
+  if(people>bookingSettings.maxPeoplePerReservation) return res.json({ok:true,slots:[],settings:bookingSettings,reason:`Máximo de ${bookingSettings.maxPeoplePerReservation} pessoa(s) por reserva.`});
+  if(bookingSettings.maxAdvanceDays>0 && date > new Date(Date.now()+bookingSettings.maxAdvanceDays*86400000).toISOString().slice(0,10)) return res.json({ok:true,slots:[],settings:bookingSettings,reason:`Reservas só com até ${bookingSettings.maxAdvanceDays} dia(s) de antecedência.`});
   if(!state.publishedSites.some(x=>String(x.id)===siteId)) return res.status(404).json({ok:false,error:"Estabelecimento não encontrado."});
   try{
     const [slots,reservations,tables]=await Promise.all([
@@ -972,8 +991,8 @@ app.get("/api/public/booking-availability", async (req,res)=>{
       }
       const availableTables=tables.filter(t=>Number(t.seats)>=people&&!booked.some(r=>String(r.table_id)===String(t.id))).map(t=>({id:t.id,label:t.label,seats:Number(t.seats)}));
       return {date,time,mode:'tables',capacity:0,remaining:availableTables.length,available:availableTables.length>0,tables:availableTables};
-    }).filter(x=>x.available);
-    res.setHeader('Cache-Control','no-store'); res.json({ok:true,slots:result});
+    }).filter(x=>x.available && bookingWindowCheck(bookingSettings,date,x.time).ok && !(bookingSettings.maxReservationsPerSlot>0 && reservations.filter(r=>String(r.slot_time).slice(0,5)===x.time).length>=bookingSettings.maxReservationsPerSlot));
+    res.setHeader('Cache-Control','no-store'); res.json({ok:true,slots:result,settings:bookingSettings});
   }catch(e){console.error('Falha ao consultar disponibilidade:',e.message);res.status(503).json({ok:false,error:'Não foi possível consultar os horários agora. Tente novamente mais tarde.'});}
 });
 app.post("/api/public/reservations/cancel", limitIntake, async (req,res)=>{
@@ -982,8 +1001,35 @@ app.post("/api/public/reservations/cancel", limitIntake, async (req,res)=>{
   try{
     const rows=await supabaseAdminRequest(`radar_reservations?id=eq.${encodeURIComponent(id)}&cancellation_token=eq.${encodeURIComponent(token)}&status=eq.confirmed`,'PATCH',{status:'cancelled'});
     if(!rows.length) return res.status(404).json({ok:false,error:'Reserva não encontrada, já cancelada ou código inválido.'});
+    mirrorReservation(publicReservationRow(rows[0]));await persistState();
     res.json({ok:true,message:'Reserva cancelada. O horário foi liberado.'});
   }catch(e){console.error('Falha ao cancelar reserva:',e.message);res.status(503).json({ok:false,error:'Não foi possível cancelar agora. Entre em contato com o estabelecimento.'});}
+});
+// V21.16.0: remarcação pelo cliente com o mesmo token do cancelamento. A
+// troca é transacional na função SQL: o horário antigo só é liberado quando
+// o novo já está garantido (conflito recusa e mantém a reserva original).
+app.post("/api/public/reservations/reschedule", limitIntake, async (req,res)=>{
+  const b=req.body||{};
+  const id=cleanText(b.id,80), token=cleanText(b.cancellationToken,80), date=cleanText(b.date,10), time=cleanText(b.time,5);
+  const tableId=b.tableId?cleanText(b.tableId,120):null;
+  if(!id||!token||!date||!time) return res.status(400).json({ok:false,error:'Informe código, token, nova data e novo horário.'});
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) return res.status(400).json({ok:false,error:'Data ou horário inválido.'});
+  try{
+    const currentRows=await supabaseAdminRequest(`radar_reservations?id=eq.${encodeURIComponent(id)}&cancellation_token=eq.${encodeURIComponent(token)}&status=eq.confirmed&select=id,site_id,people,mode`);
+    if(!currentRows.length) return res.status(404).json({ok:false,error:'Reserva não encontrada, já cancelada ou código inválido.'});
+    const siteId=String(currentRows[0].site_id), settings=bookingSettingsForSite(siteId);
+    const peopleCheck=validateReservationPeople(settings,b.people??currentRows[0].people);
+    if(!peopleCheck.ok) return res.status(400).json({ok:false,error:peopleCheck.error});
+    const windowCheck=bookingWindowCheck(settings,date,time);
+    if(!windowCheck.ok) return res.status(400).json({ok:false,error:windowCheck.error});
+    const result=await rescheduleReservation({id,siteId,token,date,time,people:peopleCheck.people,tableId,settings});
+    if(!result.ok) return res.status(409).json({ok:false,error:result.error||'Não foi possível remarcar para este horário. Sua reserva original continua valendo.'});
+    const item=result.reservation;mirrorReservation(item);await persistState();
+    res.json({ok:true,reservation:item,message:'Reserva remarcada! Guarde o mesmo código e token para cancelar ou remarcar de novo.'});
+  }catch(e){
+    if(e.code==='PGRST202'||/could not find the function/i.test(e.message)) return res.status(503).json({ok:false,error:'Remarcação ainda não ativada no banco. Rode supabase-v21.16.0.sql no Supabase.'});
+    console.error('Falha ao remarcar reserva:',e.message);res.status(503).json({ok:false,error:'Não foi possível remarcar agora. Sua reserva original continua valendo.'});
+  }
 });
 app.get("/api/admin/booking-config", adminAuth, async (req,res)=>{
   const siteId=cleanText(req.query.siteId,120);
@@ -993,7 +1039,7 @@ app.get("/api/admin/booking-config", adminAuth, async (req,res)=>{
       supabaseAdminRequest(`radar_booking_slots?site_id=eq.${encodeURIComponent(siteId)}&select=*&order=slot_date.asc,slot_time.asc`),
       supabaseAdminRequest(`radar_booking_tables?site_id=eq.${encodeURIComponent(siteId)}&select=*&order=label.asc`)
     ]);
-    res.json({ok:true,slots,tables});
+    res.json({ok:true,slots,tables,settings:bookingSettingsForSite(siteId)});
   }catch(e){res.status(503).json({ok:false,error:e.message});}
 });
 app.post("/api/admin/booking-slots", adminAuth, async (req,res)=>{
@@ -1022,6 +1068,47 @@ app.patch("/api/admin/booking-slots/status", adminAuth, async (req,res)=>{
     const rows=await supabaseAdminRequest(`radar_booking_slots?site_id=eq.${encodeURIComponent(siteId)}&slot_date=eq.${encodeURIComponent(date)}&slot_time=eq.${encodeURIComponent(time)}`,"PATCH",[{active:Boolean(b.active)}]);
     if(!rows.length) return res.status(404).json({ok:false,error:"Horário não encontrado."});
     res.json({ok:true,slot:rows[0]});
+  }catch(e){res.status(503).json({ok:false,error:e.message});}
+});
+// V21.16.0: limites de reserva do estabelecimento.
+app.get("/api/admin/booking-settings", adminAuth, async (req,res)=>{
+  const siteId=cleanText(req.query.siteId,120);
+  if(!siteId) return res.status(400).json({ok:false,error:"Informe o ID do estabelecimento."});
+  res.json({ok:true,siteId,settings:bookingSettingsForSite(siteId)});
+});
+app.put("/api/admin/booking-settings", adminAuth, async (req,res)=>{
+  if(!await requireStorage(res)) return;
+  const siteId=cleanText(req.body?.siteId,120);
+  if(!siteId) return res.status(400).json({ok:false,error:"Informe o ID do estabelecimento."});
+  const settings=normalizeBookingSettings(req.body?.settings||req.body||{});
+  const previous=snapshotState();
+  state.bookingSettings={...(state.bookingSettings||{}),[siteId]:settings};
+  if(!await persistState()){restoreState(previous);return res.status(500).json({ok:false,error:"Não foi possível salvar os limites de reserva."});}
+  res.json({ok:true,siteId,settings});
+});
+// V21.16.0: bloquear/desbloquear um horário ou o dia inteiro.
+app.patch("/api/admin/booking-slots/block", adminAuth, async (req,res)=>{
+  const b=req.body||{}, siteId=cleanText(b.siteId,120), date=cleanText(b.date,10), time=b.time?cleanText(b.time,5):null, active=b.active===true;
+  if(!siteId||!/^\d{4}-\d{2}-\d{2}$/.test(date)||(time&&!/^([01]\d|2[0-3]):[0-5]\d$/.test(time))) return res.status(400).json({ok:false,error:"Informe estabelecimento, data e horário válidos."});
+  try{
+    const filter=`radar_booking_slots?site_id=eq.${encodeURIComponent(siteId)}&slot_date=eq.${encodeURIComponent(date)}${time?`&slot_time=eq.${encodeURIComponent(time)}`:""}`;
+    const rows=await supabaseAdminRequest(filter,"PATCH",{active});
+    if(!rows.length) return res.status(404).json({ok:false,error:time?"Horário não encontrado.":"Nenhum horário cadastrado neste dia."});
+    res.json({ok:true,updated:rows.length,active,slots:rows,message:active?"Horário(s) liberado(s).":"Horário(s) bloqueado(s). Reservas já confirmadas não foram canceladas."});
+  }catch(e){res.status(503).json({ok:false,error:e.message});}
+});
+// V21.16.0: calendário administrativo do dia (horário x reservas x livres).
+app.get("/api/admin/booking-calendar", adminAuth, async (req,res)=>{
+  const siteId=cleanText(req.query.siteId,120), date=cleanText(req.query.date,10);
+  if(!siteId||!/^\d{4}-\d{2}-\d{2}$/.test(date)) return res.status(400).json({ok:false,error:"Informe o estabelecimento e uma data válida."});
+  try{
+    const [slots,tables,reservations]=await Promise.all([
+      supabaseAdminRequest(`radar_booking_slots?site_id=eq.${encodeURIComponent(siteId)}&slot_date=eq.${encodeURIComponent(date)}&select=*&order=slot_time.asc`),
+      supabaseAdminRequest(`radar_booking_tables?site_id=eq.${encodeURIComponent(siteId)}&select=*&order=label.asc`),
+      supabaseAdminRequest(`radar_reservations?site_id=eq.${encodeURIComponent(siteId)}&slot_date=eq.${encodeURIComponent(date)}&select=id,site_id,customer_name,contact,email,slot_date,slot_time,people,mode,table_id,notes,dietary_restrictions,status,created_at&order=slot_time.asc,created_at.asc`)
+    ]);
+    const calendar=buildDayCalendar({date,slots,tables,reservations:reservations.map(publicReservationRow),settings:bookingSettingsForSite(siteId)});
+    res.setHeader("Cache-Control","no-store");res.json({ok:true,siteId,...calendar});
   }catch(e){res.status(503).json({ok:false,error:e.message});}
 });
 app.post("/api/admin/booking-tables", adminAuth, async (req,res)=>{
@@ -1067,16 +1154,43 @@ app.get("/api/admin/inventory-movements", adminAuth, async (req,res)=>{
   res.json({ok:true,siteId,inventoryMovements:movementsForSite(siteId,limit),stock:stockForSite(siteId)});
 });
 app.patch("/api/admin/reservations/:id", adminAuth, async (req,res)=>{
-  const siteId=cleanText(req.body?.siteId,120), status=String(req.body?.status||"");
+  const b=req.body||{}, siteId=cleanText(b.siteId,120), status=b.status?String(b.status):null;
   if(!siteId) return res.status(400).json({ok:false,error:"Informe o estabelecimento."});
-  if(!["confirmed","cancelled","completed"].includes(status)) return res.status(400).json({ok:false,error:"Estado inválido. Use confirmada, cancelada ou concluída."});
+  const wantsEdit=["date","time","people","tableId","name","contact","email","notes","dietaryRestrictions"].some(k=>b[k]!==undefined);
   try{
+    if(wantsEdit){
+      // V21.16.0: remarcação/edição no painel com a mesma proteção
+      // transacional anti-conflito da remarcação do cliente.
+      const currentRows=await supabaseAdminRequest(`radar_reservations?id=eq.${encodeURIComponent(req.params.id)}&site_id=eq.${encodeURIComponent(siteId)}&select=id,site_id,slot_date,slot_time,people,table_id,status`);
+      if(!currentRows.length) return res.status(404).json({ok:false,error:"Reserva não encontrada neste estabelecimento."});
+      const current=currentRows[0];
+      if(current.status!=="confirmed") return res.status(409).json({ok:false,error:"Só reservas confirmadas podem ser remarcadas ou editadas."});
+      const date=cleanText(b.date??current.slot_date,10), time=cleanText(b.time??String(current.slot_time).slice(0,5),5);
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) return res.status(400).json({ok:false,error:"Data ou horário inválido."});
+      const settings=bookingSettingsForSite(siteId);
+      const peopleCheck=validateReservationPeople(settings,b.people??current.people);
+      if(!peopleCheck.ok) return res.status(400).json({ok:false,error:peopleCheck.error});
+      const result=await rescheduleReservation({id:String(req.params.id),siteId,token:null,date,time,people:peopleCheck.people,tableId:b.tableId!==undefined?(b.tableId?cleanText(b.tableId,120):null):current.table_id,name:b.name!==undefined?cleanText(b.name,120):null,contact:b.contact!==undefined?cleanText(b.contact,120):null,email:b.email!==undefined?cleanText(b.email,180):null,notes:b.notes!==undefined?cleanText(b.notes,1000):null,dietaryRestrictions:b.dietaryRestrictions!==undefined?cleanText(b.dietaryRestrictions,500):null,settings});
+      if(!result.ok) return res.status(409).json({ok:false,error:result.error||"Não foi possível remarcar. A reserva original continua valendo."});
+      let reservation=result.reservation;
+      if(status&&status!==reservation.status){
+        if(!["confirmed","cancelled","completed"].includes(status)) return res.status(400).json({ok:false,error:"Estado inválido. Use confirmada, cancelada ou concluída."});
+        const rows=await supabaseAdminRequest(`radar_reservations?id=eq.${encodeURIComponent(req.params.id)}&site_id=eq.${encodeURIComponent(siteId)}&select=id,site_id,customer_name,contact,email,slot_date,slot_time,people,mode,table_id,notes,dietary_restrictions,status,created_at`,'PATCH',{status});
+        if(rows.length) reservation=publicReservationRow(rows[0]);
+      }
+      mirrorReservation(reservation);await persistState();
+      return res.json({ok:true,reservation,message:"Reserva atualizada."});
+    }
+    if(!["confirmed","cancelled","completed"].includes(status)) return res.status(400).json({ok:false,error:"Estado inválido. Use confirmada, cancelada ou concluída."});
     const rows=await supabaseAdminRequest(`radar_reservations?id=eq.${encodeURIComponent(req.params.id)}&site_id=eq.${encodeURIComponent(siteId)}&select=id,site_id,customer_name,contact,email,slot_date,slot_time,people,mode,table_id,notes,dietary_restrictions,status,created_at`,'PATCH',{status});
     if(!rows.length) return res.status(404).json({ok:false,error:"Reserva não encontrada neste estabelecimento."});
-    const x=rows[0], reservation={id:x.id,siteId:x.site_id,name:x.customer_name,contact:x.contact,email:x.email,date:x.slot_date,time:String(x.slot_time).slice(0,5),people:x.people,mode:x.mode,tableId:x.table_id,notes:x.notes,dietaryRestrictions:x.dietary_restrictions,status:x.status,createdAt:x.created_at};
-    state.reservations=state.reservations.filter(v=>String(v.id)!==String(x.id));state.reservations.push(reservation);await persistState();
+    const reservation=publicReservationRow(rows[0]);
+    mirrorReservation(reservation);await persistState();
     res.json({ok:true,reservation});
-  }catch(e){res.status(503).json({ok:false,error:'Não foi possível atualizar a reserva: '+e.message});}
+  }catch(e){
+    if(e.code==='PGRST202'||/could not find the function/i.test(e.message)) return res.status(503).json({ok:false,error:'Remarcação ainda não ativada no banco. Rode supabase-v21.16.0.sql no Supabase.'});
+    res.status(503).json({ok:false,error:'Não foi possível atualizar a reserva: '+e.message});
+  }
 });
 app.patch("/api/admin/orders/:id", adminAuth, async (req,res)=>{
   if(!await requireStorage(res)) return;
@@ -1446,4 +1560,4 @@ app.use("/data", (_req,res)=>res.sendStatus(404));
 // IMPORTANTE: as rotas públicas vêm antes dos arquivos estáticos.
 // Assim /site/ID sempre entrega o shell do Radar, que então consulta /api/site/ID.
 app.use(express.static(ROOT));
-app.listen(PORT,()=>console.log(`Radar backend V21.15.0 em http://localhost:${PORT}`));
+app.listen(PORT,()=>console.log(`Radar backend V21.17.0 em http://localhost:${PORT}`));

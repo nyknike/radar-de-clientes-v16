@@ -24,11 +24,11 @@ test('gerador retorna estrutura validada, sem executar HTML ou JavaScript do mod
   assert.doesNotMatch(server, /res\.send\(generated\.html/);
 });
 
-test('interface do criador e versão V21.15.0 estão presentes', () => {
+test('interface do criador e versão V21.17.0 estão presentes', () => {
   assert.match(html, /CRIADOR DE SITES COM IA/);
   assert.match(html, /id="aiCreateBrief"/);
-  assert.match(html, /app\.js\?v=21\.15\.0/);
-  assert.match(server, /version:"V21\.15.0"/);
+  assert.match(html, /app\.js\?v=21\.17\.0/);
+  assert.match(server, /version:"V21\.17.0"/);
 });
 
 test('módulo ausente no deploy exporta normalizador e valida dados de IA', async () => {
@@ -86,8 +86,11 @@ test('gera conteúdo contextual adicional e o renderiza sem dados inventados', (
 });
 
 test('edição conversacional aceita alterações em destaques e FAQ', () => {
-  assert.match(server, /if\(Array\.isArray\(parsed\.highlights\)\) patch\.highlights/);
-  assert.match(server, /if\(Array\.isArray\(parsed\.faqItems\)\) patch\.faqItems/);
+  // V21.17.0: a allowlist do patch da IA vive em lib/editor.js.
+  const editorLib = fs.readFileSync(new URL('../lib/editor.js', import.meta.url), 'utf8');
+  assert.match(editorLib, /patch\.highlights/);
+  assert.match(editorLib, /patch\.faqItems/);
+  assert.match(server, /sanitizeAiPatch\(parsed,safeProject\.items\)/);
   assert.match(app, /if\(Array\.isArray\(patch\.highlights\)\)ed\.highlights/);
   assert.match(app, /if\(Array\.isArray\(patch\.faqItems\)\)ed\.faqItems/);
 });

@@ -151,11 +151,11 @@ test("editor: painel de opções rolável e agrupado (estrutural)", () => {
   assert.ok((app.match(/editor-group/g) || []).length >= 4, "grupos nas abas de personalização");
 });
 
-test("versão V21.15.0 nos arquivos principais", () => {
+test("versão V21.17.0 nos arquivos principais", () => {
   const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "21.15.0");
-  assert.match(fs.readFileSync(new URL("../VERSION.txt", import.meta.url), "utf8"), /V21\.15\.0/);
-  assert.match(fs.readFileSync(new URL("../index.html", import.meta.url), "utf8"), /V21\.15\.0/);
+  assert.equal(pkg.version, "21.17.0");
+  assert.match(fs.readFileSync(new URL("../VERSION.txt", import.meta.url), "utf8"), /V21\.17\.0/);
+  assert.match(fs.readFileSync(new URL("../index.html", import.meta.url), "utf8"), /V21\.17\.0/);
 });
 
 // Envio de agendamento ponta a ponta local + health na nova versão
@@ -204,9 +204,9 @@ test.after(() => {
   if (dataDir) fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
-test("health V21.15.0 e agendamento enviado pela aba é registrado", async () => {
+test("health V21.17.0 e agendamento enviado pela aba é registrado", async () => {
   const health = await (await fetch(`${base}/api/health`)).json();
-  assert.equal(health.version, "V21.15.0");
+  assert.equal(health.version, "V21.17.0");
   const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
   const r = await fetch(`${base}/api/intake/reservations`, {
     method: "POST", headers: { "Content-Type": "application/json" },
