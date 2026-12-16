@@ -1,0 +1,320 @@
+// V21.20.1 — Backup e restauração do estado completo do Radar.
+//
+// O estado inteiro vive numa linha radar_state no Supabase (sites, pedidos,
+// reservas, leads, usuários com hash de senha, sessões como hash e as
+// credenciais Mercado Pago já criptografadas). Este módulo define o arquivo
+// de backup que o dono baixa e guarda FORA do Supabase:
+//
+// - Exportação criptografada (padrão): AES-256-GCM com chave derivada da
+//   senha do dono via scrypt (salt e IV aleatórios por arquivo). A senha
+//   nunca é guardada em lugar nenhum: sem ela, o backup não abre — nem pelo
+//   Radar. Os metadados (versão, data, contagens, checksum) ficam legíveis
+//   para a prévia, mas entram como AAD do GCM: adulterar qualquer um deles
+//   faz a autenticação falhar.
+// - Exportação sem senha (opção explícita, com confirmação digitada): o
+//   arquivo leva o estado em texto puro. Contém hashes de senha, credenciais
+//   MP criptografadas e dados de clientes/leads. Só existe para emergência;
+//   a UI e o README avisam o risco.
+// - Integridade: SHA-256 do estado serializado de forma estável (chaves
+//   ordenadas) conferido na importação, além da autenticação do GCM.
+// - Validação forte na importação: formato, versão compatível, tipos e
+//   limites de cada coleção, profundidade/tamanho, chaves perigosas
+//   (__proto__/constructor/prototype) recusadas. Nada do arquivo é
+//   executado: é só JSON validado, sem eval e sem HTML.
+import crypto from "node:crypto";
+
+export const RADAR_VERSION = "V21.20.1";
+export const BACKUP_FORMAT = "radar-backup";
+export const BACKUP_ENCRYPTED_FORMAT = "radar-backup-encrypted";
+export const BACKUP_FORMAT_VERSION = 1;
+// Teto do arquivo de backup aceito na importação (JSON). O estado normal é
+// bem menor; o teto existe para um arquivo gigante não derrubar o servidor.
+export const MAX_BACKUP_BYTES = 64 * 1024 * 1024;
+export const SNAPSHOT_RETENTION = 14;
+
+export class BackupError extends Error {
+  constructor(message, code = "backup_invalid") {
+    super(message);
+    this.name = "BackupError";
+    this.code = code;
+  }
+}
+
+// Coleções conhecidas do estado (radar_state). Chave fora desta lista é
+// recusada na importação: backup de outra coisa (ou adulterado) não entra.
+export const STATE_ARRAY_KEYS = [
+  "sales", "platforms", "events", "publishedSites", "reservations",
+  "orders", "inventoryMovements", "paymentTransactions", "leads",
+  "users", "sessions", "auditLog",
+];
+export const STATE_OBJECT_KEYS = [
+  "paymentConfigs", "clientData", "bookingSettings", "publishing",
+  "siteVisits", "authSettings", "backupMeta",
+];
+const COLLECTION_LIMITS = {
+  sales: 20000, platforms: 5000, events: 100000, publishedSites: 5000,
+  reservations: 100000, orders: 200000, inventoryMovements: 100000,
+  paymentTransactions: 100000, leads: 20000, users: 200, sessions: 500,
+  auditLog: 5000,
+};
+const ROLES = ["dono", "gerente", "atendente", "visualizador"];
+
+// Serialização estável (chaves ordenadas) para o checksum não depender da
+// ordem em que o JSON foi gravado.
+export function stableStringify(value) {
+  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
+  if (Array.isArray(value)) return "[" + value.map(stableStringify).join(",") + "]";
+  const keys = Object.keys(value).sort();
+  return "{" + keys.map(k => JSON.stringify(k) + ":" + stableStringify(value[k])).join(",") + "}";
+}
+
+export function stateChecksum(state) {
+  return crypto.createHash("sha256").update(stableStringify(state), "utf8").digest("hex");
+}
+
+export function stateCounts(state) {
+  const counts = {};
+  for (const key of STATE_ARRAY_KEYS) counts[key] = Array.isArray(state?.[key]) ? state[key].length : 0;
+  counts.paymentConfigs = state?.paymentConfigs && typeof state.paymentConfigs === "object"
+    ? Object.keys(state.paymentConfigs).length : 0;
+  counts.sites = counts.platforms;
+  counts.publishedSites = counts.publishedSites;
+  return counts;
+}
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+// Varredura estrutural: profundidade, total de nós e chaves perigosas.
+// JSON.parse já não executa nada, mas uma chave __proto__ mesclada depois
+// poderia poluir protótipos — recusamos na porta.
+function scanStructure(root) {
+  let nodes = 0;
+  const stack = [{ value: root, depth: 0 }];
+  while (stack.length) {
+    const { value, depth } = stack.pop();
+    if (++nodes > 2000000) throw new BackupError("Backup grande demais (estrutura excessiva).", "backup_too_large");
+    if (depth > 60) throw new BackupError("Backup com aninhamento excessivo.", "backup_invalid");
+    if (Array.isArray(value)) {
+      for (const item of value) if (item && typeof item === "object") stack.push({ value: item, depth: depth + 1 });
+    } else if (isPlainObject(value)) {
+      for (const [key, item] of Object.entries(value)) {
+        if (key === "__proto__" || key === "constructor" || key === "prototype") {
+          throw new BackupError("Backup contém chave proibida e foi recusado.", "backup_invalid");
+        }
+        if (item && typeof item === "object") stack.push({ value: item, depth: depth + 1 });
+      }
+    }
+  }
+}
+
+// Valida a forma do estado. Chaves ausentes são aceitas (backup de versão
+// anterior não tinha backupMeta, por exemplo) e preenchidas pelo
+// normalizeState do servidor; chave presente com tipo errado é recusada.
+export function validateStateShape(state) {
+  if (!isPlainObject(state)) throw new BackupError("O backup não contém um estado válido.", "backup_invalid");
+  const known = new Set([...STATE_ARRAY_KEYS, ...STATE_OBJECT_KEYS]);
+  for (const key of Object.keys(state)) {
+    if (!known.has(key)) throw new BackupError(`O backup contém uma seção desconhecida (${key.slice(0, 40)}) e foi recusado.`, "backup_invalid");
+  }
+  for (const key of STATE_ARRAY_KEYS) {
+    if (state[key] === undefined) continue;
+    if (!Array.isArray(state[key])) throw new BackupError(`Seção ${key} do backup está corrompida (esperava uma lista).`, "backup_invalid");
+    if (state[key].length > COLLECTION_LIMITS[key]) throw new BackupError(`Seção ${key} do backup ultrapassa o limite aceito.`, "backup_too_large");
+    for (const item of state[key]) {
+      if (!isPlainObject(item)) throw new BackupError(`Seção ${key} do backup contém item inválido.`, "backup_invalid");
+    }
+  }
+  for (const key of STATE_OBJECT_KEYS) {
+    if (state[key] === undefined) continue;
+    if (!isPlainObject(state[key])) throw new BackupError(`Seção ${key} do backup está corrompida (esperava um objeto).`, "backup_invalid");
+  }
+  for (const user of state.users || []) {
+    if (!user.id || !user.username || !ROLES.includes(user.role)
+      || typeof user.passwordHash !== "string" || !user.passwordHash.startsWith("scrypt$")) {
+      throw new BackupError("O backup contém um usuário inválido e foi recusado.", "backup_invalid");
+    }
+    if (user.recoveryCodes !== undefined) {
+      if (!Array.isArray(user.recoveryCodes) || user.recoveryCodes.length > 50
+        || user.recoveryCodes.some(c => !isPlainObject(c) || !/^[0-9a-f]{64}$/.test(String(c.hash || "")))) {
+        throw new BackupError("O backup contém códigos de recuperação inválidos e foi recusado.", "backup_invalid");
+      }
+    }
+  }
+  for (const session of state.sessions || []) {
+    if (!session.userId || !/^[0-9a-f]{64}$/.test(String(session.tokenHash || ""))) {
+      throw new BackupError("O backup contém uma sessão inválida e foi recusado.", "backup_invalid");
+    }
+  }
+  scanStructure(state);
+  return state;
+}
+
+// Compatibilidade de versão: mesmo formato (1) e Radar V21.x não mais novo
+// que esta versão. Backup de versão futura pode ter seções que esta versão
+// não entende — restaurar assim mesmo perderia dados em silêncio.
+export function assertCompatibleVersion(radarVersion, formatVersion) {
+  if (formatVersion !== BACKUP_FORMAT_VERSION) {
+    throw new BackupError(`Formato de backup incompatível (versão de formato ${formatVersion}). Atualize o Radar ou use um backup compatível.`, "backup_incompatible");
+  }
+  const match = /^V21\.(\d+)\.(\d+)$/.exec(String(radarVersion || ""));
+  if (!match) {
+    throw new BackupError(`Backup de versão desconhecida (${String(radarVersion || "sem versão").slice(0, 20)}). Restauração recusada.`, "backup_incompatible");
+  }
+  const minor = Number(match[1]), patch = Number(match[2]);
+  if (minor > 20 || (minor === 20 && patch > 1)) {
+    throw new BackupError(`Este backup é do Radar V21.${minor}.${patch}, mais novo que o ${RADAR_VERSION} instalado. Atualize o Radar antes de restaurar.`, "backup_incompatible");
+  }
+}
+
+export function buildBackupPayload(state, { createdAt = new Date().toISOString(), source = "export" } = {}) {
+  validateStateShape(state);
+  return {
+    format: BACKUP_FORMAT,
+    formatVersion: BACKUP_FORMAT_VERSION,
+    radarVersion: RADAR_VERSION,
+    createdAt,
+    source,
+    encrypted: false,
+    counts: stateCounts(state),
+    checksum: stateChecksum(state),
+    state,
+  };
+}
+
+const SCRYPT = { N: 32768, r: 8, p: 1, maxmem: 128 * 1024 * 1024 };
+function deriveKey(password, salt, params = SCRYPT) {
+  return crypto.scryptSync(String(password), salt, 32, {
+    N: params.N, r: params.r, p: params.p, maxmem: SCRYPT.maxmem,
+  });
+}
+// Metadados autenticados (AAD): qualquer adulteração neles quebra o GCM.
+function aadFor(meta) {
+  return Buffer.from(stableStringify({
+    format: meta.format, formatVersion: meta.formatVersion,
+    radarVersion: meta.radarVersion, createdAt: meta.createdAt,
+    counts: meta.counts, checksum: meta.checksum,
+  }), "utf8");
+}
+
+export function encryptBackupPayload(payload, password) {
+  if (!password || String(password).length < 10) {
+    throw new BackupError("A senha do backup precisa ter pelo menos 10 caracteres. Guarde-a separada do arquivo: sem ela o backup não abre.", "backup_password_weak");
+  }
+  const salt = crypto.randomBytes(16);
+  const iv = crypto.randomBytes(12);
+  const key = deriveKey(password, salt);
+  const meta = {
+    format: BACKUP_ENCRYPTED_FORMAT,
+    formatVersion: payload.formatVersion,
+    radarVersion: payload.radarVersion,
+    createdAt: payload.createdAt,
+    source: payload.source,
+    encrypted: true,
+    counts: payload.counts,
+    checksum: payload.checksum,
+  };
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  cipher.setAAD(aadFor(meta));
+  const data = Buffer.concat([cipher.update(JSON.stringify(payload), "utf8"), cipher.final()]);
+  return {
+    ...meta,
+    kdf: { name: "scrypt", N: SCRYPT.N, r: SCRYPT.r, p: SCRYPT.p, salt: salt.toString("base64") },
+    cipher: { name: "aes-256-gcm", iv: iv.toString("base64"), tag: cipher.getAuthTag().toString("base64") },
+    data: data.toString("base64"),
+  };
+}
+
+function decryptBackupEnvelope(envelope, password) {
+  if (!password) throw new BackupError("Este backup é criptografado: informe a senha definida na exportação.", "backup_password_required");
+  const kdf = envelope.kdf || {}, cipherInfo = envelope.cipher || {};
+  if (kdf.name !== "scrypt" || cipherInfo.name !== "aes-256-gcm"
+    || typeof kdf.salt !== "string" || typeof cipherInfo.iv !== "string"
+    || typeof cipherInfo.tag !== "string" || typeof envelope.data !== "string") {
+    throw new BackupError("Arquivo de backup criptografado inválido.", "backup_invalid");
+  }
+  // Parâmetros do arquivo são limitados para um backup forjado não travar o
+  // servidor pedindo um scrypt absurdo.
+  const N = Number(kdf.N), r = Number(kdf.r), p = Number(kdf.p);
+  if (!Number.isInteger(N) || N < 1024 || N > 262144 || (N & (N - 1)) !== 0
+    || !Number.isInteger(r) || r < 1 || r > 32 || !Number.isInteger(p) || p < 1 || p > 16) {
+    throw new BackupError("Parâmetros de criptografia do backup fora do aceito.", "backup_invalid");
+  }
+  const salt = Buffer.from(kdf.salt, "base64");
+  const iv = Buffer.from(cipherInfo.iv, "base64");
+  const tag = Buffer.from(cipherInfo.tag, "base64");
+  if (salt.length < 8 || salt.length > 64 || iv.length !== 12 || tag.length !== 16) {
+    throw new BackupError("Arquivo de backup criptografado inválido.", "backup_invalid");
+  }
+  let plain;
+  try {
+    const key = deriveKey(password, salt, { N, r, p });
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+    decipher.setAAD(aadFor(envelope));
+    decipher.setAuthTag(tag);
+    plain = Buffer.concat([decipher.update(Buffer.from(envelope.data, "base64")), decipher.final()]);
+  } catch {
+    throw new BackupError("Não foi possível abrir o backup: senha incorreta ou arquivo corrompido/adulterado.", "backup_decrypt_failed");
+  }
+  try {
+    return JSON.parse(plain.toString("utf8"));
+  } catch {
+    throw new BackupError("O conteúdo do backup está corrompido.", "backup_invalid");
+  }
+}
+
+// Aceita o arquivo como texto JSON ou objeto já parseado. Devolve o payload
+// validado (checksum conferido, forma validada, versão compatível).
+export function parseBackup(input, { password = null } = {}) {
+  let parsed = input;
+  if (typeof input === "string") {
+    if (Buffer.byteLength(input, "utf8") > MAX_BACKUP_BYTES) {
+      throw new BackupError("Arquivo de backup grande demais para importar.", "backup_too_large");
+    }
+    try { parsed = JSON.parse(input); } catch { throw new BackupError("O arquivo não é um backup válido do Radar (JSON inválido).", "backup_invalid"); }
+  }
+  if (!isPlainObject(parsed)) throw new BackupError("O arquivo não é um backup válido do Radar.", "backup_invalid");
+  if (typeof parsed.data === "string" && parsed.data.length > MAX_BACKUP_BYTES) {
+    throw new BackupError("Arquivo de backup grande demais para importar.", "backup_too_large");
+  }
+  let payload, encrypted = false;
+  if (parsed.format === BACKUP_ENCRYPTED_FORMAT) {
+    assertCompatibleVersion(parsed.radarVersion, parsed.formatVersion);
+    payload = decryptBackupEnvelope(parsed, password);
+    encrypted = true;
+    if (!isPlainObject(payload) || payload.format !== BACKUP_FORMAT) {
+      throw new BackupError("O conteúdo do backup está corrompido.", "backup_invalid");
+    }
+    if (payload.checksum !== parsed.checksum || payload.radarVersion !== parsed.radarVersion
+      || payload.createdAt !== parsed.createdAt) {
+      throw new BackupError("Os metadados do backup não conferem com o conteúdo. Arquivo recusado.", "backup_invalid");
+    }
+  } else if (parsed.format === BACKUP_FORMAT) {
+    payload = parsed;
+  } else {
+    throw new BackupError("O arquivo não é um backup válido do Radar.", "backup_invalid");
+  }
+  assertCompatibleVersion(payload.radarVersion, payload.formatVersion);
+  if (typeof payload.createdAt !== "string" || Number.isNaN(Date.parse(payload.createdAt))) {
+    throw new BackupError("O backup não tem data de criação válida.", "backup_invalid");
+  }
+  validateStateShape(payload.state);
+  if (typeof payload.checksum !== "string" || payload.checksum !== stateChecksum(payload.state)) {
+    throw new BackupError("Checksum do backup não confere: arquivo corrompido ou adulterado. Restauração recusada.", "backup_checksum");
+  }
+  return { payload, encrypted, counts: stateCounts(payload.state) };
+}
+
+// Metadados públicos para prévia/lista — nunca inclui o estado.
+export function backupSummary(payload, encrypted) {
+  return {
+    radarVersion: payload.radarVersion,
+    formatVersion: payload.formatVersion,
+    createdAt: payload.createdAt,
+    source: payload.source || "export",
+    encrypted: Boolean(encrypted),
+    counts: stateCounts(payload.state),
+    checksum: payload.checksum,
+  };
+}

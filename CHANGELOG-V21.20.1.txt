@@ -1,0 +1,67 @@
+CHANGELOG — V21.20.1 (Backup e segurança)
+
+Motivação: check-up de venda da V21.20.0 — sem backup/exportação do
+estado, sem headers de segurança e sem recuperação do dono. Versão local,
+sem subir nada: push e SQL só com aprovação do Senhor Nike.
+
+Adicionado
+- Backup completo do estado para baixar na Central (só dono, permissão
+  backup.manage no servidor): criptografado com senha do dono
+  (AES-256-GCM + scrypt, salt/IV únicos, metadados autenticados como AAD,
+  checksum SHA-256, contagens e versão no arquivo). Sem senha só com
+  confirmação digitada SEM SENHA e risco explícito na UI/README.
+  A senha do backup não é guardada em lugar nenhum.
+- Restauração com prévia (data/versão/contagens x estado atual) e
+  confirmação digitada RESTAURAR: validação forte (formato, versão
+  compatível, checksum/GCM, tipos/limites, tamanho, chaves perigosas),
+  snapshot automático pré-restauração para desfazer, aplicação atômica
+  com rollback se salvar falhar, sessões revogadas (inclusive cookie do
+  segredo administrativo, via época de sessão) e auditoria sem segredos.
+  Sem snapshot possível, exige confirmação explícita extra.
+- Snapshots fora do JSON principal: tabela radar_state_backups no
+  Supabase (supabase-v21.20.1.sql, retenção de 14) ou arquivos locais em
+  desenvolvimento. Automáticos: diário, pré-restauração e pré-importação
+  em lote de leads; manual "criar agora" na Central; lista com
+  data/tamanho/restaurar/baixar/apagar (só dono). Tabela ausente degrada
+  com aviso honesto na Central, sem quebrar pedidos/reservas/importação.
+- Headers de segurança em todas as respostas: CSP compatível com painel,
+  site gerado/publicado, Mercado Pago/Checkout, WhatsApp e fontes
+  externas (mesma política embutida como <meta> no site gerado novo),
+  X-Content-Type-Options, Referrer-Policy, Permissions-Policy,
+  frame-ancestors/X-Frame-Options SAMEORIGIN (prévia do editor intacta)
+  e HSTS só atrás de HTTPS/proxy confiável. Exceções documentadas no
+  README-V21.20.1.txt.
+- Códigos de recuperação do dono sem e-mail: 10 códigos de uso único
+  gerados na Central (mostrados uma vez, guardados só como hash,
+  regenerar invalida os antigos), uso na tela de login com rate limit,
+  bloqueio e auditoria. Não enfraquece o login existente.
+- Rate limit nas rotas de backup; limite de corpo próprio (80 MB) só nas
+  rotas de backup; erros de JSON/tamanho respondem em JSON.
+- /api/health com resumo de backup (modo de snapshots, último
+  snapshot/exportação), sem dados sensíveis.
+- README-V21.20.1.txt com procedimento de desastre (Supabase
+  apagado/pausado, Render fora, perda da PAYMENT_CREDENTIALS_KEY, rotina
+  de backup fora do Supabase e guarda separada de senha/códigos).
+
+Não alterado
+- Design original: style.css idêntico ao da V21.20.0 (conferido com cmp);
+  área nova reutiliza classes/padrões da Central.
+- Carrinho/pedidos/estoque, pagamentos Mercado Pago, reservas/remarcação,
+  editor, publicação/domínios, leads e Central/usuários: comportamento
+  preservado (suíte anterior inteira verde).
+- Preço brasileiro "49,90" continua sem virar NaN.
+- Nenhum SQL executado, nada subido para GitHub/Render, nenhuma conta ou
+  variável mexida nesta entrega local.
+
+Testes
+- Suíte completa: 120/120 (105 da V21.20.0 + 15 novos de
+  backup/segurança/recuperação), repetida do zip extraído.
+- Novos: criptografia ida/volta, senha errada, adulteração de dados e
+  metadados, checksum, versão incompatível, estrutura/chaves proibidas,
+  permissão negada por papel e sem login, exportar/prévia, snapshot
+  manual/baixar/restaurar/desfazer, restaurar em cópia local, snapshot
+  pré-importação e diário, tabela Supabase simulada com retenção, tabela
+  ausente degradando sem derrubar pedido, códigos de recuperação
+  (usar/consumir/regenerar/limite) e headers/HSTS/CSP do site gerado.
+- Smoke HTTP normal e achatado (sem lib//config/) e varredura de
+  segredos no zip: ver relatório da versão.

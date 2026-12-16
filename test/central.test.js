@@ -13,7 +13,7 @@ import {
   salesReportCsv, sitesReportCsv, csvCell,
 } from "../lib/reports.js";
 
-// V21.20.0 — Central de gerenciamento (Fase 7). Sem rede externa: HTTP local,
+// V21.20.1 — Central de gerenciamento (Fase 7). Sem rede externa: HTTP local,
 // sem Supabase/Cloudflare/IA. Dados conhecidos para conferir totais à mão.
 const SECRET = "segredo-teste-200";
 const PASSWORD = "SenhaForte123";
@@ -198,9 +198,9 @@ async function createUser(username, role, siteIds = null) {
   return r.data.user;
 }
 
-test("HTTP: health V21.20.0, central exige login e segredo atual vale como dono", async () => {
+test("HTTP: health V21.20.1, central exige login e segredo atual vale como dono", async () => {
   const health = await (await fetch(`${base}/api/health`)).json();
-  assert.equal(health.version, "V21.20.0");
+  assert.equal(health.version, "V21.20.1");
   const denied = await call("GET", "/api/admin/central", undefined, { "Content-Type": "application/json" });
   assert.equal(denied.status, 401);
   const central = await call("GET", "/api/admin/central?from=2026-12-01&to=2026-12-31");

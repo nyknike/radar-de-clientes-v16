@@ -44,7 +44,10 @@ const { normalizeBookingSettings, bookingWindowCheck, validateReservationPeople,
 const leadsModule = await importWithRootFallback("./lib/leads.js", "./leads.js", "do Radar comercial (leads)");
 const { LEAD_STATUSES, LEAD_PRIORITIES, CONTACT_CHANNELS, normalizeLead, findDuplicateLead, importLeads, analyzeLead, enrichLead, filterLeads, leadSummary, validateContact, applyContact, applyStatusChange, leadToSiteDraft, buildLeadAiData, sanitizeAiLeadSummary } = leadsModule;
 const authModule = await importWithRootFallback("./lib/auth.js", "./auth.js", "de usuários e permissões");
-const { ROLES, ROLE_LABELS, ACTIONS, PERMISSIONS, can, allowedSiteIds, hashPassword, verifyPassword, verifyPasswordOrDummy, passwordPolicyError, normalizeUsername, normalizeSiteIds, publicUser, newSessionToken, sessionTokenHash, sessionIsValid, createLoginThrottle, timingSafeStringEqual } = authModule;
+const { ROLES, ROLE_LABELS, ACTIONS, PERMISSIONS, can, allowedSiteIds, hashPassword, verifyPassword, verifyPasswordOrDummy, passwordPolicyError, normalizeUsername, normalizeSiteIds, publicUser, newSessionToken, sessionTokenHash, sessionIsValid, createLoginThrottle, timingSafeStringEqual, generateRecoveryCodes, recoveryCodeHash, recoveryCodeMatches } = authModule;
+const backupModule = await importWithRootFallback("./lib/backup.js", "./backup.js", "de backup e restauração");
+const { RADAR_VERSION, SNAPSHOT_RETENTION, BackupError, buildBackupPayload, encryptBackupPayload, parseBackup, backupSummary, stateCounts, stateChecksum } = backupModule;
+const { securityHeaders } = await importWithRootFallback("./lib/security.js", "./security.js", "de headers de segurança");
 const reportsModule = await importWithRootFallback("./lib/reports.js", "./reports.js", "de relatórios da central");
 const { parsePeriod, buildCentral, buildSalesReport, salesReportCsv, sitesReportCsv, siteCatalog, todayLocal } = reportsModule;
 const { GENERATOR_VERSION, normalizeDomain, domainCanonicalKey, hostMatchesDomain, findDomainConflict, dnsInstructions, verifyDomain, stampPublication, normalizePublishTrigger, sitePublishSummary } = await importWithRootFallback("./lib/publishing.js", "./publishing.js", "de publicação/domínios");
@@ -54,7 +57,22 @@ const execFileAsync = promisify(execFile);
 const app = express();
 const PORT = process.env.PORT || 10000;
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
+// V21.20.1: headers de segurança em TODAS as respostas (painel, API e site
+// gerado servido pelo Radar). HSTS só atrás de HTTPS/proxy confiável.
+app.use((req,res,next)=>{
+  const headers=securityHeaders({secure:req.secure,forwardedProto:req.get("x-forwarded-proto"),isProduction:process.env.NODE_ENV==="production",trustProxy:process.env.RADAR_TRUST_PROXY==="1"});
+  for(const [name,value] of Object.entries(headers)) res.setHeader(name,value);
+  next();
+});
+// Backup pode ser maior que o corpo normal da API: limite próprio, só nas
+// rotas de backup (a validação de tamanho do arquivo fica em lib/backup.js).
+app.use("/api/admin/backup", express.json({limit:"80mb"}));
 app.use(express.json({limit:"25mb"}));
+app.use((error,req,res,next)=>{
+  if(error?.type==="entity.too.large") return res.status(413).json({ok:false,error:"Arquivo/corpo grande demais para esta rota."});
+  if(error instanceof SyntaxError && "body" in error) return res.status(400).json({ok:false,error:"JSON inválido no corpo da requisição."});
+  return next(error);
+});
 // Pedidos são enviados por sites públicos, inclusive páginas estáticas hospedadas fora do domínio do Radar.
 app.use((req,res,next)=>{if(req.path==="/api/public/site-visit"||req.path==="/api/intake/orders"||req.path==="/api/public/payment-options"||/^\/api\/public\/orders\/[^/]+\/(payment|payment-status)$/.test(req.path)){res.setHeader("Access-Control-Allow-Origin","*");res.setHeader("Access-Control-Allow-Methods","POST, OPTIONS");res.setHeader("Access-Control-Allow-Headers","Content-Type");if(req.method==="OPTIONS")return res.sendStatus(204);}next();});
 app.use((req,res,next)=>{ if(req.path==="/"||req.path==="/index.html"||(req.path.startsWith("/demo/")||req.path.startsWith("/site/"))||req.path.endsWith(".js")||req.path.endsWith(".css")){res.setHeader("Cache-Control","no-store, no-cache, must-revalidate, proxy-revalidate");res.setHeader("Pragma","no-cache");res.setHeader("Expires","0");} next(); });
@@ -64,7 +82,7 @@ app.use((req,res,next)=>{ if(req.path==="/"||req.path==="/index.html"||(req.path
 const DATA_DIR = process.env.DATA_DIR || path.join(ROOT, "data");
 const STATE_FILE = path.join(DATA_DIR, "radar-state.json");
 const isProduction = process.env.NODE_ENV === "production";
-let state = { sales: [], platforms: [], events: [], publishedSites: [], reservations: [], orders: [], inventoryMovements: [], paymentConfigs: {}, paymentTransactions: [], clientData: {}, bookingSettings: {}, publishing: {}, leads: [], users: [], sessions: [], auditLog: [], siteVisits: {}, authSettings: { legacySecretEnabled: true } };
+let state = { sales: [], platforms: [], events: [], publishedSites: [], reservations: [], orders: [], inventoryMovements: [], paymentConfigs: {}, paymentTransactions: [], clientData: {}, bookingSettings: {}, publishing: {}, leads: [], users: [], sessions: [], auditLog: [], siteVisits: {}, authSettings: { legacySecretEnabled: true, sessionEpoch: 0 }, backupMeta: {} };
 const storage = { configured: false, connected: false, error: null, checkedAt: null, host: null, failureCode: null, failureHint: null };
 let lastRemoteAttemptAt = 0;
 
@@ -147,7 +165,11 @@ function normalizeState(x={}) {
     sessions: Array.isArray(x.sessions) ? x.sessions.filter(sess => sess && typeof sess === "object" && sess.tokenHash && sess.userId).slice(-500) : [],
     auditLog: Array.isArray(x.auditLog) ? x.auditLog.filter(e => e && typeof e === "object" && e.action).slice(-1000) : [],
     siteVisits: x.siteVisits && typeof x.siteVisits === "object" && !Array.isArray(x.siteVisits) ? x.siteVisits : {},
-    authSettings: x.authSettings && typeof x.authSettings === "object" && !Array.isArray(x.authSettings) ? { legacySecretEnabled: x.authSettings.legacySecretEnabled !== false } : { legacySecretEnabled: true }
+    authSettings: x.authSettings && typeof x.authSettings === "object" && !Array.isArray(x.authSettings) ? { legacySecretEnabled: x.authSettings.legacySecretEnabled !== false, sessionEpoch: Math.max(0, Math.floor(Number(x.authSettings.sessionEpoch) || 0)) } : { legacySecretEnabled: true, sessionEpoch: 0 },
+    // V21.20.1: metadados de backup/snapshot (status visível na Central).
+    backupMeta: x.backupMeta && typeof x.backupMeta === "object" && !Array.isArray(x.backupMeta)
+      ? Object.fromEntries(["lastSnapshotAt","lastSnapshotKind","lastSnapshotStatus","lastSnapshotError","lastSnapshotAttemptAt","lastDailySnapshotDay","lastExportAt","lastRestoreAt"].filter(k => typeof x.backupMeta[k] === "string").map(k => [k, x.backupMeta[k].slice(0, 300)]))
+      : {}
   };
 }
 function loadState(){
@@ -311,7 +333,7 @@ function sanitizePlatform(platform) {
 function publicState() {
   const paymentConfigs = {};
   for (const [siteId, record] of Object.entries(state.paymentConfigs || {})) paymentConfigs[siteId] = publicPaymentConfig(siteId, record);
-  const { users, sessions, auditLog, siteVisits, authSettings, ...rest } = state;
+  const { users, sessions, auditLog, siteVisits, authSettings, backupMeta, ...rest } = state;
   return { ...rest, platforms: state.platforms.map(sanitizePlatform), publishedSites: state.publishedSites.map(x => x?.platform ? { ...x, platform: sanitizePlatform(x.platform) } : x), paymentConfigs };
 }
 function paymentConfigForSite(siteId) { return state.paymentConfigs?.[String(siteId)] || null; }
@@ -704,13 +726,13 @@ app.post("/api/ai/generate-image", adminAuth, requirePerm("ai.use"), async (req,
 app.get("/api/health", async (_req,res)=>{
   await stateReady;
   if(isProduction && !storage.connected && Date.now()-lastRemoteAttemptAt>20000) await loadRemoteState();
-  res.status(200).json({ok:true,version:"V21.20.0",persistentStorage:storage.connected,storage:{configured:storage.configured,connected:storage.connected,error:storage.connected?null:storage.error,host:storage.host,failureCode:storage.failureCode,failureHint:storage.failureHint,checkedAt:storage.checkedAt},integrations:cfg,payments:{enabled:credentialsKeyConfigured(),encryptionConfigured:credentialsKeyConfigured(),connectedSites:Object.keys(state.paymentConfigs||{}).length},publishing:{generatorVersion:GENERATOR_VERSION,cloudflareConfigured:Boolean(process.env.CLOUDFLARE_API_TOKEN&&process.env.CLOUDFLARE_ACCOUNT_ID),publishedSites:state.publishedSites.length,customDomains:domainEntries().length,domainsActive:Object.values(state.publishing||{}).filter(x=>x?.customDomain&&x?.domainStatus==="ativo").length,autoRepublishSites:Object.values(state.publishing||{}).filter(x=>x?.autoRepublish===true).length},leads:leadSummary(state.leads||[])});
+  res.status(200).json({ok:true,version:"V21.20.1",persistentStorage:storage.connected,storage:{configured:storage.configured,connected:storage.connected,error:storage.connected?null:storage.error,host:storage.host,failureCode:storage.failureCode,failureHint:storage.failureHint,checkedAt:storage.checkedAt},integrations:cfg,payments:{enabled:credentialsKeyConfigured(),encryptionConfigured:credentialsKeyConfigured(),connectedSites:Object.keys(state.paymentConfigs||{}).length},publishing:{generatorVersion:GENERATOR_VERSION,cloudflareConfigured:Boolean(process.env.CLOUDFLARE_API_TOKEN&&process.env.CLOUDFLARE_ACCOUNT_ID),publishedSites:state.publishedSites.length,customDomains:domainEntries().length,domainsActive:Object.values(state.publishing||{}).filter(x=>x?.customDomain&&x?.domainStatus==="ativo").length,autoRepublishSites:Object.values(state.publishing||{}).filter(x=>x?.autoRepublish===true).length},leads:leadSummary(state.leads||[]),backup:{snapshotsMode:snapshotMode(),snapshotsAvailable:snapshotMode()==="local"?true:snapshotTableState.available,lastSnapshotAt:state.backupMeta?.lastSnapshotAt||null,lastSnapshotStatus:state.backupMeta?.lastSnapshotStatus||null,lastExportAt:state.backupMeta?.lastExportAt||null}});
 });
 
 // Status público mostra apenas se variáveis existem; nunca devolve valores secretos.
 app.get("/api/integrations/status", (_req,res)=>{
   res.setHeader("Cache-Control", "no-store");
-  res.json({ok:true,version:"V21.20.0",integrations:getIntegrationStatus()});
+  res.json({ok:true,version:"V21.20.1",integrations:getIntegrationStatus()});
 });
 
 // O servidor é a fonte compartilhada dos dados entre dispositivos.
@@ -892,7 +914,7 @@ app.put("/api/public-sites/:id", adminAuth, requirePerm("sites.publish",siteFrom
 });
 app.get("/api/public-status", async (_req,res)=>{
   if(!await requireStorage(res)) return;
-  res.json({ok:true,version:"V21.20.0",persistentStorage:storage.connected,sales:state.sales.length,platforms:state.platforms.length,publishedSites:state.publishedSites.length});
+  res.json({ok:true,version:"V21.20.1",persistentStorage:storage.connected,sales:state.sales.length,platforms:state.platforms.length,publishedSites:state.publishedSites.length});
 });
 
 app.post("/api/demo/:id/event", async (req,res)=>{
@@ -929,7 +951,9 @@ const loginThrottle=createLoginThrottle({
 function legacySecretEnabled(){return state.authSettings?.legacySecretEnabled!==false;}
 function signAdminSession(exp,nonce){
   const secret=process.env.ADMIN_PANEL_SECRET||"";
-  const payload=`${exp}.${nonce}`;
+  // V21.20.1: época de sessão no cookie; restaurar backup incrementa a
+  // época e revoga também os cookies do segredo administrativo.
+  const payload=`${exp}.${nonce}.${Number(state.authSettings?.sessionEpoch)||0}`;
   const sig=crypto.createHmac("sha256",secret).update(payload).digest("base64url");
   return `${payload}.${sig}`;
 }
@@ -943,8 +967,11 @@ function validAdminSession(req){
   const expected=process.env.ADMIN_PANEL_SECRET;if(!expected||!legacySecretEnabled())return false;
   const decoded=cookieValue(req,ADMIN_SESSION_COOKIE);
   if(!decoded)return false;
-  const [expText,nonce,sig,...extra]=decoded.split(".");
-  if(extra.length||!/^\d+$/.test(expText||"")||!nonce||!sig||Number(expText)<Date.now())return false;
+  const parts=decoded.split(".");
+  const [expText,nonce]=parts;
+  const epochText=parts.length===4?parts[2]:"0";
+  const sig=parts.length===4?parts[3]:parts[2];
+  if(parts.length<3||parts.length>4||!/^\d+$/.test(expText||"")||!/^\d+$/.test(epochText||"")||Number(epochText)!==(Number(state.authSettings?.sessionEpoch)||0)||!nonce||!sig||Number(expText)<Date.now())return false;
   const expectedSig=signAdminSession(expText,nonce).split(".").at(-1);
   const a=Buffer.from(sig),b=Buffer.from(expectedSig);
   return a.length===b.length&&crypto.timingSafeEqual(a,b);
@@ -1237,6 +1264,520 @@ app.get("/api/admin/audit",adminAuth,requirePerm("audit.view"),async(req,res)=>{
   res.json({ok:true,entries:entries.slice(0,limit),total:entries.length});
 });
 
+
+// V21.20.1 — Backup, snapshots, restauração e recuperação do dono.
+// Só o dono (permissão backup.manage, conferida no servidor). O arquivo de
+// backup contém o estado inteiro: usuários com hash, credenciais Mercado
+// Pago criptografadas, leads e dados de clientes. Exportação padrão é
+// criptografada com senha do dono (lib/backup.js); a senha não é guardada.
+// Snapshots automáticos/manais ficam FORA do estado JSON: tabela
+// radar_state_backups no Supabase (SQL em supabase-v21.20.1.sql, retenção
+// limitada) ou, sem Supabase em desenvolvimento, arquivos em DATA_DIR/backups.
+// Se a tabela ainda não existe, o sistema segue funcionando e a Central
+// mostra o aviso honesto — falha de backup nunca derruba pedido/reserva.
+const backupRate = createLoginThrottle({
+  maxAttempts: Math.max(1, Math.min(200, Number(process.env.RADAR_BACKUP_RATE_MAX) || 30)),
+  lockMs: 10 * 60 * 1000, windowMs: 10 * 60 * 1000,
+});
+function limitBackup(req, res, next) {
+  const key = loginThrottleKey(req, req.auth?.username || "backup");
+  const retryMs = backupRate.retryAfterMs(key);
+  if (retryMs > 0) {
+    res.setHeader("Retry-After", String(Math.ceil(retryMs / 1000)));
+    return res.status(429).json({ ok: false, error: `Muitas operações de backup em pouco tempo. Aguarde ${Math.ceil(retryMs / 1000)} segundo(s).`, retryAfterSeconds: Math.ceil(retryMs / 1000) });
+  }
+  backupRate.recordFailure(key); // contador da janela (não é falha de login)
+  return next();
+}
+function backupMeta() {
+  if (!state.backupMeta || typeof state.backupMeta !== "object") state.backupMeta = {};
+  return state.backupMeta;
+}
+function supabaseConfig() {
+  const url = String(process.env.SUPABASE_URL || "").trim();
+  const key = String(process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
+  return url && key ? { url: url.replace(/\/$/, ""), key } : null;
+}
+function snapshotMode() {
+  if (supabaseConfig()) return "supabase";
+  return isProduction ? "unavailable" : "local";
+}
+let snapshotTableState = { available: null, reason: null, checkedAt: 0 };
+function snapshotUnavailableReason() {
+  if (snapshotMode() === "unavailable") return "Sem Supabase configurado em produção: snapshots automáticos indisponíveis. Baixe o backup manual e guarde fora do servidor.";
+  if (snapshotMode() === "supabase" && snapshotTableState.available === false) return snapshotTableState.reason;
+  return null;
+}
+async function supabaseRest(pathname, { method = "GET", body = undefined, prefer = undefined } = {}) {
+  const cfg = supabaseConfig();
+  if (!cfg) throw new BackupError("Supabase não configurado.", "snapshot_unavailable");
+  const headers = { apikey: cfg.key, Authorization: `Bearer ${cfg.key}`, Accept: "application/json" };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (prefer) headers.Prefer = prefer;
+  const r = await supabaseFetch(`${cfg.url}/rest/v1/${pathname}`, {
+    method, headers, body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await r.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { /* mantém texto */ }
+  return { ok: r.ok, status: r.status, data, text };
+}
+function isMissingSnapshotTable(result) {
+  return result.status === 404 || /PGRST205|42P01|Could not find the table|radar_state_backups.*(does not exist|not exist)/i.test(result.text || "");
+}
+function snapshotTableMissingError() {
+  const reason = "A tabela radar_state_backups ainda não existe no Supabase. Rode o arquivo supabase-v21.20.1.sql (com aprovação) para ativar os snapshots automáticos. O backup manual para baixar já funciona.";
+  snapshotTableState = { available: false, reason, checkedAt: Date.now() };
+  return new BackupError(reason, "snapshot_table_missing");
+}
+function snapshotSummary(record) {
+  return {
+    id: record.id, kind: record.kind, createdAt: record.createdAt,
+    radarVersion: record.radarVersion, counts: record.counts,
+    checksum: record.checksum, stateBytes: record.stateBytes,
+    createdBy: record.createdBy || null,
+  };
+}
+function localSnapshotDir() { return path.join(DATA_DIR, "backups"); }
+function localSnapshotFile(record) {
+  const stamp = String(record.createdAt).replace(/[:.]/g, "-");
+  return path.join(localSnapshotDir(), `${stamp}__${record.id}.json`);
+}
+async function listSnapshotRecords() {
+  const mode = snapshotMode();
+  if (mode === "unavailable") throw new BackupError(snapshotUnavailableReason(), "snapshot_unavailable");
+  if (mode === "local") {
+    const dir = localSnapshotDir();
+    if (!fs.existsSync(dir)) return [];
+    const records = [];
+    for (const name of fs.readdirSync(dir).filter(n => n.endsWith(".json")).sort().reverse()) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"));
+        if (parsed?.id && parsed?.state) records.push(parsed);
+      } catch { /* arquivo ilegível é ignorado na lista */ }
+    }
+    return records.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  }
+  const result = await supabaseRest("radar_state_backups?select=id,kind,created_at,radar_version,counts,checksum,state_bytes,created_by&order=created_at.desc&limit=100");
+  if (!result.ok) {
+    if (isMissingSnapshotTable(result)) throw snapshotTableMissingError();
+    throw new BackupError(`Não foi possível listar snapshots (Supabase HTTP ${result.status}).`, "snapshot_failed");
+  }
+  snapshotTableState = { available: true, reason: null, checkedAt: Date.now() };
+  return (result.data || []).map(row => ({
+    id: row.id, kind: row.kind, createdAt: row.created_at, radarVersion: row.radar_version,
+    counts: row.counts, checksum: row.checksum, stateBytes: row.state_bytes, createdBy: row.created_by,
+  }));
+}
+async function getSnapshotRecord(id) {
+  const mode = snapshotMode();
+  if (mode === "unavailable") throw new BackupError(snapshotUnavailableReason(), "snapshot_unavailable");
+  if (mode === "local") {
+    const records = await listSnapshotRecords();
+    return records.find(r => String(r.id) === String(id)) || null;
+  }
+  const result = await supabaseRest(`radar_state_backups?id=eq.${encodeURIComponent(id)}&select=*&limit=1`);
+  if (!result.ok) {
+    if (isMissingSnapshotTable(result)) throw snapshotTableMissingError();
+    throw new BackupError(`Não foi possível ler o snapshot (Supabase HTTP ${result.status}).`, "snapshot_failed");
+  }
+  const row = (result.data || [])[0];
+  if (!row) return null;
+  return {
+    id: row.id, kind: row.kind, createdAt: row.created_at, radarVersion: row.radar_version,
+    counts: row.counts, checksum: row.checksum, stateBytes: row.state_bytes,
+    createdBy: row.created_by, state: row.state,
+  };
+}
+async function deleteSnapshotRecord(id) {
+  const mode = snapshotMode();
+  if (mode === "unavailable") throw new BackupError(snapshotUnavailableReason(), "snapshot_unavailable");
+  if (mode === "local") {
+    const record = await getSnapshotRecord(id);
+    if (!record) return false;
+    fs.rmSync(localSnapshotFile(record), { force: true });
+    return true;
+  }
+  const result = await supabaseRest(`radar_state_backups?id=eq.${encodeURIComponent(id)}`, { method: "DELETE", prefer: "return=representation" });
+  if (!result.ok) {
+    if (isMissingSnapshotTable(result)) throw snapshotTableMissingError();
+    throw new BackupError(`Não foi possível apagar o snapshot (Supabase HTTP ${result.status}).`, "snapshot_failed");
+  }
+  return Array.isArray(result.data) && result.data.length > 0;
+}
+async function pruneSnapshots() {
+  try {
+    const records = await listSnapshotRecords();
+    for (const old of records.slice(SNAPSHOT_RETENTION)) {
+      await deleteSnapshotRecord(old.id).catch(() => {});
+    }
+  } catch { /* retenção é faxina: falha aqui não invalida o snapshot novo */ }
+}
+async function storeSnapshotRecord(record) {
+  const mode = snapshotMode();
+  if (mode === "unavailable") throw new BackupError(snapshotUnavailableReason(), "snapshot_unavailable");
+  if (mode === "local") {
+    fs.mkdirSync(localSnapshotDir(), { recursive: true });
+    const file = localSnapshotFile(record);
+    fs.writeFileSync(file + ".tmp", JSON.stringify(record));
+    fs.renameSync(file + ".tmp", file);
+    return;
+  }
+  const result = await supabaseRest("radar_state_backups", {
+    method: "POST", prefer: "return=minimal",
+    body: {
+      id: record.id, kind: record.kind, created_at: record.createdAt,
+      radar_version: record.radarVersion, counts: record.counts,
+      checksum: record.checksum, state_bytes: record.stateBytes,
+      created_by: record.createdBy, state: record.state,
+    },
+  });
+  if (!result.ok) {
+    if (isMissingSnapshotTable(result)) throw snapshotTableMissingError();
+    throw new BackupError(`Não foi possível gravar o snapshot (Supabase HTTP ${result.status}).`, "snapshot_failed");
+  }
+  snapshotTableState = { available: true, reason: null, checkedAt: Date.now() };
+}
+// Captura o estado no instante da chamada (clone) e grava fora do JSON
+// principal. Quem chama decide se espera (manual/pré-restauração) ou não
+// (diário/pré-importação: nunca trava pedido, reserva ou importação).
+async function createSnapshot(kind, createdBy) {
+  const captured = JSON.parse(snapshotState());
+  const createdAt = new Date().toISOString();
+  const record = {
+    id: crypto.randomUUID(), kind, createdAt, radarVersion: RADAR_VERSION,
+    counts: stateCounts(captured), checksum: stateChecksum(captured),
+    stateBytes: Buffer.byteLength(JSON.stringify(captured), "utf8"),
+    createdBy: createdBy ? String(createdBy).slice(0, 120) : null,
+    state: captured,
+  };
+  try {
+    await storeSnapshotRecord(record);
+  } catch (error) {
+    const meta = backupMeta();
+    meta.lastSnapshotStatus = "erro";
+    meta.lastSnapshotError = String(error?.message || error).slice(0, 300);
+    meta.lastSnapshotAttemptAt = createdAt;
+    throw error;
+  }
+  const meta = backupMeta();
+  meta.lastSnapshotAt = createdAt;
+  meta.lastSnapshotKind = kind;
+  meta.lastSnapshotStatus = "ok";
+  meta.lastSnapshotError = null;
+  meta.lastSnapshotAttemptAt = createdAt;
+  pruneSnapshots().catch(() => {});
+  return snapshotSummary(record);
+}
+let dailySnapshotRunning = false;
+async function maybeDailySnapshot() {
+  if (dailySnapshotRunning || snapshotMode() === "unavailable") return;
+  const day = todayLocal();
+  if (backupMeta().lastDailySnapshotDay === day) return;
+  dailySnapshotRunning = true;
+  try {
+    await withOrderMutation(async () => {
+      if (backupMeta().lastDailySnapshotDay === day) return;
+      try {
+        await createSnapshot("daily", "automático (diário)");
+        backupMeta().lastDailySnapshotDay = day;
+      } catch { /* erro já registrado em backupMeta; tenta de novo no próximo ciclo */ }
+      await persistState().catch(() => false);
+    });
+  } finally { dailySnapshotRunning = false; }
+}
+const dailyCheckMs = Math.max(1000, Number(process.env.RADAR_BACKUP_DAILY_CHECK_MS) || 60 * 60 * 1000);
+setInterval(() => { maybeDailySnapshot().catch(() => {}); }, dailyCheckMs).unref?.();
+stateReady.then(() => {
+  const delay = Math.max(0, Number(process.env.RADAR_BACKUP_DAILY_DELAY_MS ?? 30000) || 0);
+  setTimeout(() => { maybeDailySnapshot().catch(() => {}); }, delay).unref?.();
+}).catch(() => {});
+// Antes de importação em lote (leads): captura já, grava em segundo plano.
+// Falha aqui nunca impede a importação; fica visível na Central.
+function triggerPreImportSnapshot(username) {
+  createSnapshot("pre-import", username || "importação em lote")
+    .then(() => persistState().catch(() => false))
+    .catch(() => persistState().catch(() => false));
+}
+function backupErrorResponse(res, error) {
+  const status = error?.code === "backup_too_large" ? 413
+    : error?.code === "snapshot_table_missing" || error?.code === "snapshot_unavailable" ? 503
+    : error instanceof BackupError ? 400 : 500;
+  return res.status(status).json({ ok: false, error: String(error?.message || "Falha na operação de backup."), code: error?.code || "backup_failed" });
+}
+function sendBackupFile(res, payload, password, filenamePrefix) {
+  const file = password ? encryptBackupPayload(payload, password) : payload;
+  const stamp = String(payload.createdAt).replace(/[:.]/g, "-").slice(0, 19);
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.setHeader("Content-Disposition", `attachment; filename="${filenamePrefix}-${stamp}.json"`);
+  res.setHeader("Cache-Control", "no-store");
+  res.send(JSON.stringify(file, null, 2));
+}
+function exportPasswordOrConfirm(body) {
+  const password = typeof body?.password === "string" && body.password ? body.password : null;
+  if (!password && body?.confirmUnencrypted !== "SEM SENHA") {
+    throw new BackupError("Defina uma senha para o backup (recomendado) ou confirme o risco digitando SEM SENHA: sem senha, qualquer pessoa com o arquivo lê os dados do Radar.", "backup_password_required");
+  }
+  return password;
+}
+app.get("/api/admin/backup/status", adminAuth, requirePerm("backup.manage"), async (req, res) => {
+  if (!await requireStorage(res)) return;
+  maybeDailySnapshot().catch(() => {});
+  const mode = snapshotMode();
+  let available = mode === "local";
+  let reason = snapshotUnavailableReason();
+  if (mode === "supabase") {
+    if (Date.now() - snapshotTableState.checkedAt > 60000 || snapshotTableState.available === null) {
+      try { await listSnapshotRecords(); } catch { /* estado registrado em snapshotTableState */ }
+    }
+    available = snapshotTableState.available === true;
+    reason = snapshotUnavailableReason();
+  }
+  res.setHeader("Cache-Control", "no-store");
+  res.json({
+    ok: true, version: RADAR_VERSION,
+    snapshots: { mode, available, reason, retention: SNAPSHOT_RETENTION },
+    meta: { ...backupMeta() },
+    counts: stateCounts(state),
+    warning: "O backup contém usuários (hash de senha), credenciais Mercado Pago criptografadas, leads e dados de clientes. Guarde o arquivo em local seguro, nunca compartilhe, e guarde a senha separada do arquivo.",
+  });
+});
+app.post("/api/admin/backup/export", adminAuth, requirePerm("backup.manage"), limitBackup, async (req, res) => {
+  if (!await requireStorage(res)) return;
+  try {
+    const password = exportPasswordOrConfirm(req.body || {});
+    const payload = buildBackupPayload(JSON.parse(snapshotState()), { source: "export" });
+    if (password && password.length < 10) throw new BackupError("A senha do backup precisa ter pelo menos 10 caracteres. Guarde-a separada do arquivo: sem ela o backup não abre.", "backup_password_weak");
+    backupMeta().lastExportAt = payload.createdAt;
+    recordAudit(req, "backup.export", { detail: `Backup completo baixado (${password ? "criptografado com senha" : "SEM SENHA, risco confirmado"}): ${payload.counts.platforms} site(s), ${payload.counts.orders} pedido(s), ${payload.counts.leads} lead(s).` });
+    await persistState().catch(() => false); // auditoria não bloqueia baixar o backup
+    sendBackupFile(res, payload, password, "radar-backup");
+  } catch (error) { return backupErrorResponse(res, error); }
+});
+app.post("/api/admin/backup/preview", adminAuth, requirePerm("backup.manage"), limitBackup, async (req, res) => {
+  if (!await requireStorage(res)) return;
+  try {
+    const { payload, encrypted } = parseBackup(req.body?.backup, { password: req.body?.password || null });
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      ok: true,
+      backup: backupSummary(payload, encrypted),
+      current: { counts: stateCounts(state) },
+      warnings: [
+        encrypted ? "Backup criptografado aberto com a senha informada." : "ATENÇÃO: este backup NÃO tem senha. Quem tiver o arquivo lê os dados do Radar.",
+        "Restaurar substitui TODO o estado atual (sites, pedidos, reservas, leads, usuários).",
+        "Antes de restaurar, o Radar cria um snapshot do estado atual para desfazer.",
+        "Todas as sessões são encerradas após restaurar: será preciso entrar de novo.",
+      ],
+    });
+  } catch (error) { return backupErrorResponse(res, error); }
+});
+async function applyRestore(req, res, payload, encrypted, preSnapshot) {
+  await withOrderMutation(async () => {
+    const previousSnapshot = snapshotState();
+    const restored = normalizeState(JSON.parse(JSON.stringify(payload.state)));
+    restored.sessions = []; // revoga todas as sessões de usuário
+    // Revoga também o cookie do segredo administrativo (época de sessão).
+    restored.authSettings = {
+      ...restored.authSettings,
+      sessionEpoch: (Number(state.authSettings?.sessionEpoch) || 0) + 1,
+    };
+    state = restored;
+    const meta = backupMeta();
+    meta.lastRestoreAt = new Date().toISOString();
+    if (preSnapshot) { meta.lastSnapshotAt = preSnapshot.createdAt; meta.lastSnapshotKind = preSnapshot.kind; meta.lastSnapshotStatus = "ok"; meta.lastSnapshotError = null; }
+    const counts = stateCounts(state);
+    recordAudit(req, "backup.restore", { detail: `Backup de ${payload.createdAt} (${payload.radarVersion}${encrypted ? ", criptografado" : ", sem senha"}) restaurado: ${counts.platforms} site(s), ${counts.orders} pedido(s), ${counts.leads} lead(s), ${counts.users} usuário(s). Snapshot pré-restauração: ${preSnapshot ? preSnapshot.id : "não criado (confirmado pelo dono)"}. Sessões revogadas.` });
+    if (!await persistState()) {
+      restoreState(previousSnapshot);
+      return res.status(500).json({ ok: false, error: "Não foi possível salvar a restauração. Nada foi alterado (rollback aplicado)." });
+    }
+    clearSessionCookies(res, req);
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      ok: true,
+      restored: backupSummary(payload, encrypted),
+      preRestoreSnapshot: preSnapshot,
+      message: "Backup restaurado. Todas as sessões foram encerradas: entre novamente. Se algo ficou errado, restaure o snapshot pré-restauração na Central.",
+    });
+  });
+}
+async function restoreWithPreSnapshot(req, res, payload, encrypted) {
+  let preSnapshot = null;
+  try {
+    preSnapshot = await createSnapshot("pre-restore", req.auth.username);
+  } catch (error) {
+    if (req.body?.confirmWithoutSnapshot !== true) {
+      return res.status(409).json({
+        ok: false, code: error?.code || "snapshot_failed", canConfirmWithoutSnapshot: true,
+        error: `Não foi possível criar o snapshot de segurança antes de restaurar (${error?.message || error}). Sem ele não dá para desfazer. Confirme explicitamente se quiser restaurar mesmo assim.`,
+      });
+    }
+  }
+  return applyRestore(req, res, payload, encrypted, preSnapshot);
+}
+app.post("/api/admin/backup/restore", adminAuth, requirePerm("backup.manage"), limitBackup, async (req, res) => {
+  if (!await requireStorage(res)) return;
+  if (req.body?.confirm !== "RESTAURAR") {
+    return res.status(400).json({ ok: false, error: "Para restaurar, confirme digitando RESTAURAR. Nada foi alterado." });
+  }
+  try {
+    const { payload, encrypted } = parseBackup(req.body?.backup, { password: req.body?.password || null });
+    return restoreWithPreSnapshot(req, res, payload, encrypted);
+  } catch (error) { return backupErrorResponse(res, error); }
+});
+app.get("/api/admin/backup/snapshots", adminAuth, requirePerm("backup.manage"), async (req, res) => {
+  if (!await requireStorage(res)) return;
+  try {
+    const records = await listSnapshotRecords();
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ ok: true, mode: snapshotMode(), retention: SNAPSHOT_RETENTION, snapshots: records.map(snapshotSummary) });
+  } catch (error) { return backupErrorResponse(res, error); }
+});
+app.post("/api/admin/backup/snapshots", adminAuth, requirePerm("backup.manage"), limitBackup, async (req, res) => {
+  if (!await requireStorage(res)) return;
+  try {
+    const snapshot = await withOrderMutation(async () => {
+      const created = await createSnapshot("manual", req.auth.username);
+      recordAudit(req, "backup.snapshot.create", { detail: `Snapshot manual criado (${created.counts.platforms} site(s), ${created.counts.orders} pedido(s)).` });
+      await persistState().catch(() => false);
+      return created;
+    });
+    res.status(201).json({ ok: true, snapshot });
+  } catch (error) {
+    await persistState().catch(() => false); // erro do snapshot fica visível na Central
+    return backupErrorResponse(res, error);
+  }
+});
+app.post("/api/admin/backup/snapshots/:id/download", adminAuth, requirePerm("backup.manage"), limitBackup, async (req, res) => {
+  if (!await requireStorage(res)) return;
+  try {
+    const password = exportPasswordOrConfirm(req.body || {});
+    const record = await getSnapshotRecord(req.params.id);
+    if (!record) return res.status(404).json({ ok: false, error: "Snapshot não encontrado." });
+    if (record.checksum !== stateChecksum(record.state)) {
+      return res.status(400).json({ ok: false, error: "Checksum do snapshot não confere: snapshot corrompido, download recusado." });
+    }
+    const payload = { ...buildBackupPayload(record.state, { createdAt: record.createdAt, source: `snapshot:${record.kind}` }), radarVersion: record.radarVersion };
+    recordAudit(req, "backup.snapshot.download", { detail: `Snapshot ${record.kind} de ${record.createdAt} baixado (${password ? "criptografado com senha" : "SEM SENHA, risco confirmado"}).` });
+    await persistState().catch(() => false);
+    sendBackupFile(res, payload, password, "radar-snapshot");
+  } catch (error) { return backupErrorResponse(res, error); }
+});
+app.post("/api/admin/backup/snapshots/:id/restore", adminAuth, requirePerm("backup.manage"), limitBackup, async (req, res) => {
+  if (!await requireStorage(res)) return;
+  if (req.body?.confirm !== "RESTAURAR") {
+    return res.status(400).json({ ok: false, error: "Para restaurar o snapshot, confirme digitando RESTAURAR. Nada foi alterado." });
+  }
+  try {
+    const record = await getSnapshotRecord(req.params.id);
+    if (!record) return res.status(404).json({ ok: false, error: "Snapshot não encontrado." });
+    if (record.checksum !== stateChecksum(record.state)) {
+      return res.status(400).json({ ok: false, error: "Checksum do snapshot não confere: snapshot corrompido, restauração recusada." });
+    }
+    const payload = { ...buildBackupPayload(record.state, { createdAt: record.createdAt, source: `snapshot:${record.kind}` }), radarVersion: record.radarVersion };
+    const parsed = parseBackup(payload);
+    return restoreWithPreSnapshot(req, res, parsed.payload, false);
+  } catch (error) { return backupErrorResponse(res, error); }
+});
+app.delete("/api/admin/backup/snapshots/:id", adminAuth, requirePerm("backup.manage"), limitBackup, async (req, res) => {
+  if (!await requireStorage(res)) return;
+  try {
+    const deleted = await deleteSnapshotRecord(req.params.id);
+    if (!deleted) return res.status(404).json({ ok: false, error: "Snapshot não encontrado." });
+    recordAudit(req, "backup.snapshot.delete", { detail: `Snapshot ${String(req.params.id).slice(0, 60)} apagado pelo dono.` });
+    await persistState().catch(() => false);
+    res.json({ ok: true, deletedId: req.params.id });
+  } catch (error) { return backupErrorResponse(res, error); }
+});
+
+// --- Recuperação do dono sem e-mail (códigos de uso único) -----------------
+const recoveryThrottle = createLoginThrottle({
+  maxAttempts: Math.max(1, Math.min(20, Number(process.env.RADAR_RECOVERY_MAX_ATTEMPTS) || 5)),
+  lockMs: Math.max(1000, Number(process.env.RADAR_RECOVERY_LOCK_MS) || 15 * 60 * 1000),
+});
+function requireOwnerUser(req, res) {
+  if (req.auth.role !== "dono") {
+    res.status(403).json({ ok: false, error: "Códigos de recuperação são só do dono.", permission: "backup.manage" });
+    return null;
+  }
+  if (req.auth.kind !== "user") {
+    res.status(400).json({ ok: false, error: "Você entrou pelo segredo administrativo. Crie primeiro um usuário dono, entre com ele e gere os códigos de recuperação dele." });
+    return null;
+  }
+  const user = userById(req.auth.userId);
+  if (!user || user.role !== "dono") {
+    res.status(403).json({ ok: false, error: "Códigos de recuperação são só do dono." });
+    return null;
+  }
+  return user;
+}
+app.get("/api/auth/recovery-codes/status", adminAuth, async (req, res) => {
+  const user = requireOwnerUser(req, res);
+  if (!user) return;
+  const codes = Array.isArray(user.recoveryCodes) ? user.recoveryCodes : [];
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ ok: true, remaining: codes.filter(c => !c.usedAt).length, total: codes.length, generatedAt: user.recoveryCodesGeneratedAt || null });
+});
+app.post("/api/auth/recovery-codes", adminAuth, limitBackup, async (req, res) => {
+  if (!await requireStorage(res)) return;
+  const user = requireOwnerUser(req, res);
+  if (!user) return;
+  await withOrderMutation(async () => {
+    const previousSnapshot = snapshotState();
+    const codes = generateRecoveryCodes(10);
+    const now = new Date().toISOString();
+    user.recoveryCodes = codes.map(code => ({ hash: recoveryCodeHash(code), createdAt: now, usedAt: null }));
+    user.recoveryCodesGeneratedAt = now;
+    recordAudit(req, "auth.recovery.generated", { detail: "Novos códigos de recuperação do dono gerados (os anteriores foram invalidados)." });
+    if (!await persistState()) { restoreState(previousSnapshot); return res.status(500).json({ ok: false, error: "Não foi possível salvar os códigos de recuperação." }); }
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      ok: true, codes,
+      warning: "Guarde estes códigos agora, fora do Radar (papel ou gerenciador de senhas), separados do arquivo de backup. Eles aparecem uma única vez, cada um só funciona uma vez, e gerar novos invalida estes.",
+    });
+  });
+});
+app.post("/api/auth/recover", async (req, res) => {
+  if (!await requireStorage(res)) return;
+  const username = normalizeUsername(req.body?.username || "");
+  const key = loginThrottleKey(req, username || "__recuperacao__");
+  const retryMs = recoveryThrottle.retryAfterMs(key);
+  if (retryMs > 0) {
+    res.setHeader("Retry-After", String(Math.ceil(retryMs / 1000)));
+    return res.status(429).json({ ok: false, error: `Muitas tentativas de recuperação. Aguarde ${Math.ceil(retryMs / 1000)} segundo(s).`, retryAfterSeconds: Math.ceil(retryMs / 1000) });
+  }
+  const policyError = passwordPolicyError(req.body?.newPassword, username || "");
+  if (policyError) return res.status(400).json({ ok: false, error: policyError });
+  await withOrderMutation(async () => {
+    const user = username ? userByUsername(username) : null;
+    const codes = Array.isArray(user?.recoveryCodes) ? user.recoveryCodes : [];
+    const match = user && user.role === "dono" && user.active !== false
+      ? codes.find(c => !c.usedAt && recoveryCodeMatches(req.body?.code || "", c.hash))
+      : null;
+    if (!match) {
+      recoveryThrottle.recordFailure(key);
+      req.auth = { kind: "user", userId: null, username: username || "desconhecido", role: null, siteIds: null };
+      recordAudit(req, "auth.recovery.failed", { detail: "Código de recuperação inválido, já usado ou usuário sem recuperação." });
+      await persistState().catch(() => false);
+      return res.status(401).json({ ok: false, error: "Usuário ou código de recuperação incorretos." });
+    }
+    const previousSnapshot = snapshotState();
+    match.usedAt = new Date().toISOString();
+    user.passwordHash = hashPassword(String(req.body.newPassword));
+    user.passwordChangedAt = match.usedAt;
+    user.updatedAt = match.usedAt;
+    revokeUserSessions(user.id);
+    req.auth = authFromUser(user);
+    recordAudit(req, "auth.recovery.used", { detail: "Senha do dono redefinida com código de recuperação (código consumido, sessões encerradas)." });
+    if (!await persistState()) { restoreState(previousSnapshot); return res.status(500).json({ ok: false, error: "Não foi possível salvar a nova senha." }); }
+    recoveryThrottle.recordSuccess(key);
+    clearSessionCookies(res, req);
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ ok: true, message: "Senha redefinida. Entre com a nova senha e gere novos códigos de recuperação na Central." });
+  });
+});
+
 // --- Central, relatórios e lote -------------------------------------------
 function centralForRequest(req){
   const period=parsePeriod({from:req.query.from,to:req.query.to,days:req.query.days});
@@ -1248,7 +1789,7 @@ app.get("/api/admin/central",adminAuth,requirePerm("central.view"),async(req,res
   if(!await requireStorage(res))return;
   const {central}=centralForRequest(req);
   res.setHeader("Cache-Control","no-store");
-  res.json({ok:true,version:"V21.20.0",auth:{username:req.auth.username,role:req.auth.role,siteIds:req.auth.siteIds??null},...central,note:"Valores calculados dos pedidos, reservas, pagamentos, estoque, publicações e visitas agregadas guardados pelo Radar. Período inclusivo em America/Sao_Paulo."});
+  res.json({ok:true,version:"V21.20.1",auth:{username:req.auth.username,role:req.auth.role,siteIds:req.auth.siteIds??null},...central,note:"Valores calculados dos pedidos, reservas, pagamentos, estoque, publicações e visitas agregadas guardados pelo Radar. Período inclusivo em America/Sao_Paulo."});
 });
 app.get("/api/admin/reports/sales",adminAuth,requirePerm("reports.view",req=>req.query.siteId||null),async(req,res)=>{
   if(!await requireStorage(res))return;
@@ -1256,7 +1797,7 @@ app.get("/api/admin/reports/sales",adminAuth,requirePerm("reports.view",req=>req
   const siteIds=allowedSiteIds(req.auth,siteCatalog(state).map(s=>s.id));
   const report=buildSalesReport(state,{period,siteIds,siteId:req.query.siteId||null});
   res.setHeader("Cache-Control","no-store");
-  res.json({ok:true,version:"V21.20.0",...report});
+  res.json({ok:true,version:"V21.20.1",...report});
 });
 function sendCsv(res,filename,csv){
   res.setHeader("Content-Type","text/csv; charset=utf-8");
@@ -2152,7 +2693,7 @@ function leadsResponse(req) {
   };
   const leads = filterLeads(state.leads || [], filters);
   return {
-    ok: true, version: "V21.20.0", leads,
+    ok: true, version: "V21.20.1", leads,
     summary: leadSummary(state.leads || []),
     statuses: LEAD_STATUSES, priorities: LEAD_PRIORITIES, channels: CONTACT_CHANNELS,
     note: "Análise calculada só dos dados cadastrados/confirmados por você. \"Não informado\" não é prova de ausência. Nenhum contato é automático.",
@@ -2197,6 +2738,7 @@ app.post("/api/admin/leads/import", adminAuth, requirePerm("leads.manage"), asyn
   const text = typeof req.body?.text === "string" ? req.body.text : "";
   if (!text.trim()) return res.status(400).json({ ok: false, error: "Cole a lista de empresas ou envie um arquivo CSV." });
   if (Buffer.byteLength(text, "utf8") > 1024 * 1024) return res.status(413).json({ ok: false, error: "Lista maior que 1 MB. Divida em partes menores." });
+  triggerPreImportSnapshot(req.auth.username); // V21.20.1: snapshot antes da importação em lote (não bloqueia)
   await withOrderMutation(async () => {
     const imported = importLeads(state.leads || [], text, { idGen: () => crypto.randomUUID() });
     if (!imported.ok) return res.status(400).json({ ok: false, error: imported.error, errorRows: imported.errors || [] });
@@ -2594,4 +3136,4 @@ app.get("/", async (req,res)=>{
 // IMPORTANTE: as rotas públicas vêm antes dos arquivos estáticos.
 // Assim /site/ID sempre entrega o shell do Radar, que então consulta /api/site/ID.
 app.use(express.static(ROOT));
-app.listen(PORT,()=>console.log(`Radar backend V21.20.0 em http://localhost:${PORT}`));
+app.listen(PORT,()=>console.log(`Radar backend V21.20.1 em http://localhost:${PORT}`));

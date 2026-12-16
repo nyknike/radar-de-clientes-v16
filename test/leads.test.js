@@ -10,7 +10,7 @@ import {
   leadToSiteDraft, sanitizeAiLeadSummary, buildLeadAiData,
 } from "../lib/leads.js";
 
-// V21.20.0 — Radar comercial inteligente (Fase 6). Sem rede externa, sem
+// V21.20.1 — Radar comercial inteligente (Fase 6). Sem rede externa, sem
 // conta real e sem IA: o HTTP local roda sem OPENROUTER_API_KEY de propósito.
 const SECRET = "segredo-teste-190";
 const NOW = "2026-12-15T23:00:00.000Z";
@@ -248,9 +248,9 @@ async function call(method, url, body, headers = admin) {
   return { status: r.status, data: await r.json().catch(() => ({})) };
 }
 
-test("HTTP: health V21.20.0 com leads, rotas protegidas e cadastro com duplicado 409", async () => {
+test("HTTP: health V21.20.1 com leads, rotas protegidas e cadastro com duplicado 409", async () => {
   const health = await (await fetch(`${base}/api/health`)).json();
-  assert.equal(health.version, "V21.20.0");
+  assert.equal(health.version, "V21.20.1");
   assert.equal(health.leads.total, 0);
   const denied = await call("GET", "/api/admin/leads", undefined, { "Content-Type": "application/json" });
   assert.equal(denied.status, 401);

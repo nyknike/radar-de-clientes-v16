@@ -1,15 +1,18 @@
 const $=id=>document.getElementById(id);
+// V21.20.1: mesma CSP dos headers do servidor (lib/security.js), embutida
+// como <meta> no site gerado para valer também hospedado fora do Radar.
+const RADAR_CSP="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: http: https:; media-src 'self' data: blob: http: https:; connect-src 'self' https:; frame-src 'self' blob: data:; frame-ancestors 'self'; form-action 'self' https://wa.me https://*.mercadopago.com.br https://*.mercadopago.com https://*.mercadolivre.com.br; base-uri 'self'; object-src 'none'; worker-src 'self' blob:; manifest-src 'self'";
 // V21.14.0: autenticação administrativa por sessão HttpOnly (senha informada uma vez).
 const RADAR_AUTH_KEY="radarAdminTokenSessionV216";
 const radarOriginalFetch=window.fetch.bind(window);
-const radarProtectedPath=path=>/^\/api\/(state(?:$|\?)|demo\/[^/]+(?:$|\?)|public-sites\/|publish\/cloudflare|domain\/connect|ai\/(site-edit|site-create|generate-image|test)|integrations\/test|admin\/|auth\/(me|change-password))/.test(path);
+const radarProtectedPath=path=>/^\/api\/(state(?:$|\?)|demo\/[^/]+(?:$|\?)|public-sites\/|publish\/cloudflare|domain\/connect|ai\/(site-edit|site-create|generate-image|test)|integrations\/test|admin\/|auth\/(me|change-password|recovery-codes))/.test(path);
 let radarLoginPromise=null;
 function radarAskCredentials(){
   // V21.20.0: login por usuário/senha (campo de senha de verdade) ou pelo
   // segredo administrativo do dono, enquanto ele estiver ativado.
   return new Promise(resolve=>{
     const dialog=document.createElement("dialog");
-    dialog.innerHTML=`<form method="dialog" style="min-width:min(92vw,360px)"><h2 style="margin-top:0">Acesso administrativo do Radar</h2><p>Entre com seu usuário e senha. Se ainda não tem usuário, deixe o usuário vazio e informe o segredo administrativo (dono) no campo de senha.</p><label style="display:block;margin:10px 0">Usuário ou e-mail<input id="radarLoginUser" autocomplete="username" style="width:100%;padding:10px;margin-top:4px"></label><label style="display:block;margin:10px 0">Senha ou segredo administrativo<input id="radarLoginPassword" type="password" autocomplete="current-password" style="width:100%;padding:10px;margin-top:4px"></label><div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button type="button" id="radarLoginCancel">Cancelar</button><button type="submit" id="radarLoginSubmit">Entrar</button></div></form>`;
+    dialog.innerHTML=`<form method="dialog" style="min-width:min(92vw,360px)"><h2 style="margin-top:0">Acesso administrativo do Radar</h2><p>Entre com seu usuário e senha. Se ainda não tem usuário, deixe o usuário vazio e informe o segredo administrativo (dono) no campo de senha.</p><label style="display:block;margin:10px 0">Usuário ou e-mail<input id="radarLoginUser" autocomplete="username" style="width:100%;padding:10px;margin-top:4px"></label><label style="display:block;margin:10px 0">Senha ou segredo administrativo<input id="radarLoginPassword" type="password" autocomplete="current-password" style="width:100%;padding:10px;margin-top:4px"></label><div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button type="button" id="radarLoginCancel">Cancelar</button><button type="submit" id="radarLoginSubmit">Entrar</button></div><p style="margin:12px 0 0"><button type="button" id="radarLoginRecover" style="background:none;border:none;color:inherit;text-decoration:underline;cursor:pointer;padding:0">Esqueci minha senha — usar código de recuperação do dono</button></p></form>`;
     document.body.appendChild(dialog);
     const finish=value=>{dialog.close();dialog.remove();resolve(value)};
     dialog.querySelector("#radarLoginCancel").addEventListener("click",()=>finish(null));
@@ -21,6 +24,18 @@ function radarAskCredentials(){
       finish(username?{username,password}:{secret:password.trim()});
     });
     if(typeof dialog.showModal==="function")dialog.showModal();else dialog.setAttribute("open","");
+    dialog.querySelector("#radarLoginRecover").addEventListener("click",async()=>{
+      const username=dialog.querySelector("#radarLoginUser").value.trim();
+      if(!username){alert("Informe primeiro o seu usuário (dono) no campo Usuário.");return}
+      const code=prompt("Informe um código de recuperação (uso único):");
+      if(!code)return;
+      const newPassword=prompt("Nova senha (mínimo 10 caracteres, com letras e números):");
+      if(!newPassword)return;
+      const r=await radarOriginalFetch("/api/auth/recover",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({username,code,newPassword})});
+      const d=await r.json().catch(()=>({}));
+      alert(d.message||d.error||"Não foi possível recuperar o acesso.");
+      if(r.ok){dialog.querySelector("#radarLoginPassword").value="";dialog.querySelector("#radarLoginPassword").focus();}
+    });
     dialog.querySelector("#radarLoginUser").focus();
   });
 }
@@ -335,9 +350,9 @@ function guidedAction(s){
 function renderSalesPipeline(){
  const mount=$("salesPipeline");if(!mount)return;
  const current=sales.slice().sort((a,b)=>new Date(b.updatedAt||b.createdAt)-new Date(a.updatedAt||a.createdAt))[0];
- if(!current){mount.innerHTML=`<div class="guided-head"><span class="eyebrow-ui">ASSISTENTE COMERCIAL V21.20.0</span><h2>🚀 Vamos encontrar seu próximo cliente</h2><p>O Radar escolhe uma empresa próxima com bons sinais comerciais, analisa a oportunidade e conduz você por uma etapa de cada vez.</p><button class="primary guided-start" data-guided="start">▶ Começar passo a passo</button><p class="guided-foot">Se ainda não houver resultados, o Radar usará a localização/categoria acima para pesquisar primeiro.</p></div>`;return}
+ if(!current){mount.innerHTML=`<div class="guided-head"><span class="eyebrow-ui">ASSISTENTE COMERCIAL V21.20.1</span><h2>🚀 Vamos encontrar seu próximo cliente</h2><p>O Radar escolhe uma empresa próxima com bons sinais comerciais, analisa a oportunidade e conduz você por uma etapa de cada vez.</p><button class="primary guided-start" data-guided="start">▶ Começar passo a passo</button><p class="guided-foot">Se ainda não houver resultados, o Radar usará a localização/categoria acima para pesquisar primeiro.</p></div>`;return}
  const idx=stageIndex(current.stage),stage=SALES_STAGES[idx],a=current.analysis||{},notes=(a.notes||[]).slice(0,4);
- mount.innerHTML=`<div class="guided-head"><div class="guided-top"><div><span class="eyebrow-ui">ASSISTENTE COMERCIAL V21.20.0</span><h2>🚀 Seu próximo passo</h2></div><button class="secondary" data-guided="start">＋ Novo cliente</button></div><div class="guided-progress"><span>Etapa ${idx+1} de ${SALES_STAGES.length}</span><div><i style="width:${Math.round((idx+1)/SALES_STAGES.length*100)}%"></i></div></div><article class="guided-step"><span class="guided-icon">${stage.icon}</span><div class="guided-main"><small>ETAPA ATUAL</small><h3>${esc(stage.label)}</h3><h4>${esc(current.name)}</h4><p>${guidedDescription(current.stage)}</p>${current.stage==="analyze"?`<div class="guided-facts"><b>Oportunidade: ${esc(a.level||"Em análise")} ${a.score!==undefined?`· ${a.score}/4`:""}</b><ul>${notes.map(n=>`<li>${esc(n)}</li>`).join("")}</ul></div>`:""}${current.stage==="preview"?`<div class="guided-facts"><b>Estado da demonstração</b><p>Enviada: ${current.demoSentAt?new Date(current.demoSentAt).toLocaleString("pt-BR"):"não registrado"}<br>Visualizada: ${current.demoViewedAt?new Date(current.demoViewedAt).toLocaleString("pt-BR"):"ainda não"}<br>Aprovada: ${current.approvedAt?new Date(current.approvedAt).toLocaleString("pt-BR"):"aguardando cliente"}</p></div>`:""}<div class="guided-actions">${guidedAction(current)}</div><small class="guided-note">${serverSyncReady?"Cadastro sincronizado com o servidor.":"Salvando localmente e tentando sincronizar com o servidor."}</small></div></article><div class="guided-bottom"><b>Cliente acompanhado</b><span>${esc(labels[current.type]||"Negócio")} · ${esc(current.service||"Serviço ainda não escolhido")}</span><button class="secondary" data-guided="details" data-sale="${esc(current.id)}">Ver cadastro e histórico</button>${sales.length>1?`<label>Outro cliente<select id="guidedClientSelect">${sales.map(s=>`<option value="${esc(s.id)}" ${s.id===current.id?"selected":""}>${esc(s.name)} — ${esc(SALES_STAGES[stageIndex(s.stage)].label)}</option>`).join("")}</select></label>`:""}</div></div>`;
+ mount.innerHTML=`<div class="guided-head"><div class="guided-top"><div><span class="eyebrow-ui">ASSISTENTE COMERCIAL V21.20.1</span><h2>🚀 Seu próximo passo</h2></div><button class="secondary" data-guided="start">＋ Novo cliente</button></div><div class="guided-progress"><span>Etapa ${idx+1} de ${SALES_STAGES.length}</span><div><i style="width:${Math.round((idx+1)/SALES_STAGES.length*100)}%"></i></div></div><article class="guided-step"><span class="guided-icon">${stage.icon}</span><div class="guided-main"><small>ETAPA ATUAL</small><h3>${esc(stage.label)}</h3><h4>${esc(current.name)}</h4><p>${guidedDescription(current.stage)}</p>${current.stage==="analyze"?`<div class="guided-facts"><b>Oportunidade: ${esc(a.level||"Em análise")} ${a.score!==undefined?`· ${a.score}/4`:""}</b><ul>${notes.map(n=>`<li>${esc(n)}</li>`).join("")}</ul></div>`:""}${current.stage==="preview"?`<div class="guided-facts"><b>Estado da demonstração</b><p>Enviada: ${current.demoSentAt?new Date(current.demoSentAt).toLocaleString("pt-BR"):"não registrado"}<br>Visualizada: ${current.demoViewedAt?new Date(current.demoViewedAt).toLocaleString("pt-BR"):"ainda não"}<br>Aprovada: ${current.approvedAt?new Date(current.approvedAt).toLocaleString("pt-BR"):"aguardando cliente"}</p></div>`:""}<div class="guided-actions">${guidedAction(current)}</div><small class="guided-note">${serverSyncReady?"Cadastro sincronizado com o servidor.":"Salvando localmente e tentando sincronizar com o servidor."}</small></div></article><div class="guided-bottom"><b>Cliente acompanhado</b><span>${esc(labels[current.type]||"Negócio")} · ${esc(current.service||"Serviço ainda não escolhido")}</span><button class="secondary" data-guided="details" data-sale="${esc(current.id)}">Ver cadastro e histórico</button>${sales.length>1?`<label>Outro cliente<select id="guidedClientSelect">${sales.map(s=>`<option value="${esc(s.id)}" ${s.id===current.id?"selected":""}>${esc(s.name)} — ${esc(SALES_STAGES[stageIndex(s.stage)].label)}</option>`).join("")}</select></label>`:""}</div></div>`;
  const sel=mount.querySelector("#guidedClientSelect");if(sel)sel.onchange=()=>{const s=sales.find(x=>x.id===sel.value);if(s){sales=[...sales.filter(x=>x.id!==s.id),s];renderSalesPipeline()}};
 }
 function guidedDescription(id){return ({find:"Vou procurar empresas próximas e priorizar sinais de oportunidade comercial.",analyze:"Revise os sinais encontrados e confirme se faz sentido abordar esta empresa.",approach:"O Radar prepara uma mensagem personalizada. Você revisa antes de abrir o WhatsApp.",demo:"Crie e revise uma demonstração personalizada antes de enviá-la ao cliente.",preview:"A demonstração foi compartilhada. O Radar registra visita e aprovação explícita quando o cliente interage com a página.",approved:"A aprovação do cliente foi registrada. Confira o escopo antes de seguir para pagamento.",paid:"O estado do pagamento está no cadastro comercial. A confirmação automática real será integrada na próxima fase.",production:"O projeto está registrado para produção; publicação automática ainda não foi ativada.",published:"O site está registrado como publicado. A conexão real de hospedagem será integrada na próxima fase.",domain:"A conexão de domínio será tratada na fase de publicação e infraestrutura.",maintenance:"O cliente está na etapa de manutenção; os testes automáticos serão adicionados na próxima fase.",renewal:"A renovação fica registrada para acompanhamento comercial."})[id]||"Continue o processo comercial."}
@@ -461,7 +476,7 @@ const fullDoc=function(p){
  // V21.20.0: visita agregada por site/dia. Sem cookie, sem identificar a
  // pessoa; o servidor conta no máximo 1 por origem a cada 30 segundos.
  const visitScript='<script>(function(){try{var body=JSON.stringify({siteId:'+JSON.stringify(String(p.id||""))+'});var url="https://radar-de-clientes-v16.onrender.com/api/public/site-visit";if(navigator.sendBeacon){navigator.sendBeacon(url,new Blob([body],{type:"application/json"}))}else{fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:body,keepalive:true,credentials:"omit"}).catch(function(){})}}catch(e){}})();</'+'script>';
- return '<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="'+esc(p.description||p.name)+'"><meta property="og:title" content="'+esc(p.title||p.name)+'"><meta property="og:description" content="'+esc(p.description||"")+'"><title>'+esc(p.title||p.name)+'</title><style>'+siteCSS(p)+'</style></head><body>'+siteHTML(p)+bookingDialog+script+cartScript+visitScript+'</body></html>';
+ return '<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="'+RADAR_CSP+'"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="'+esc(p.description||p.name)+'"><meta property="og:title" content="'+esc(p.title||p.name)+'"><meta property="og:description" content="'+esc(p.description||"")+'"><title>'+esc(p.title||p.name)+'</title><style>'+siteCSS(p)+'</style></head><body>'+siteHTML(p)+bookingDialog+script+cartScript+visitScript+'</body></html>';
 };
 
 /* ---------- V14.2 Central de Serviços ---------- */
@@ -514,7 +529,7 @@ function demoLinkFor(p){
 function publicLinkFor(p){ return publicSiteLinkFor(p); }
 function admHeader(){const demo=demoLinkFor(ed);const pub=publicLinkFor(ed);return `<div class="adm-top"><div><span class="eyebrow-ui">🔐 ADM V9</span><strong>${esc(ed.name)}</strong><small>Edite e publique o site do cliente.</small></div><div class="adm-links"><button type="button" class="primary" data-act="open-local-preview">👁️ Abrir prévia</button>${demo?`<button type="button" data-act="open-public-demo">🌐 Abrir demonstração pública</button><button type="button" data-act="send-demo">📨 Enviar ao cliente</button>`:`<button type="button" data-act="open-public-site">🌐 Abrir site público</button>`}<button type="button" data-act="copy-public">📋 Copiar ${demo?"link da demonstração":"link público"}</button></div></div>`}
 function renderTab(){const tabMap={dados:tabDados,manual:tabManual,ia:tabIA,funcoes:tabFuncoes,conteudo:tabConteudo,design:tabDesign,previa:tabPrevia,historico:tabHistorico,final:tabFinal};const nav=[["previa","Prévia"],["dados","Informações"],["manual","Edição manual"],["ia","IA e conteúdo"],["conteudo","Seções"],["design","Estilo visual"],["funcoes","Funções"],["historico","Histórico"],["final","Publicar"]];$("tabs").innerHTML=nav.map(([k,v])=>`<button type="button" data-act="tab" data-v="${k}" class="${k===tab?"active":""}"><span>${({previa:"▣",dados:"Aa",manual:"✥",ia:"✦",conteudo:"▦",design:"◈",funcoes:"⚙",historico:"↺",final:"↗"})[k]}</span>${v}</button>`).join("");$("edBody").innerHTML=(edMode==="adm"&&!editorMode?admHeader():"")+(tabMap[tab]||tabDados)();if(tab==="previa")drawFrame();if(tab==="final"&&typeof loadDomainPanel==="function")loadDomainPanel();drawLivePreview()}
-function tabDados(){return`<div class="creator-intro"><div><span class="eyebrow-ui">CRIADOR V21.20.0</span><h3>Monte o site de ${esc(ed.name||"seu negócio")}</h3><p>O Radar gera uma primeira versão visual e conteúdo sugerido. Confirme tudo antes de publicar.</p></div><button type="button" class="primary" data-act="auto">✨ Gerar automaticamente</button></div><section class="editor-group"><h4>1. Nível do site</h4><div class="level-grid">${Object.entries(LEVELS).map(([k,v])=>`<label class="level-card ${ed.level===k?"selected":""}"><input type="radio" name="site-level" data-p="level" value="${k}" ${ed.level===k?"checked":""}><strong>${v.name}</strong><span>${v.desc}</span></label>`).join("")}</div></section><section class="editor-group"><h4>2. Informações do negócio</h4><div class="admin-grid">${sel("type","Tipo",Object.entries(labels))}${inp("name","Nome")}${inp("title","Título principal")}${inp("phone","Telefone")}${inp("whatsapp","WhatsApp")}${inp("instagram","Instagram")}</div>${inp("address","Endereço")}<label>Descrição<textarea data-p="description" rows="3">${esc(ed.description||"")}</textarea></label></section>`}
+function tabDados(){return`<div class="creator-intro"><div><span class="eyebrow-ui">CRIADOR V21.20.1</span><h3>Monte o site de ${esc(ed.name||"seu negócio")}</h3><p>O Radar gera uma primeira versão visual e conteúdo sugerido. Confirme tudo antes de publicar.</p></div><button type="button" class="primary" data-act="auto">✨ Gerar automaticamente</button></div><section class="editor-group"><h4>1. Nível do site</h4><div class="level-grid">${Object.entries(LEVELS).map(([k,v])=>`<label class="level-card ${ed.level===k?"selected":""}"><input type="radio" name="site-level" data-p="level" value="${k}" ${ed.level===k?"checked":""}><strong>${v.name}</strong><span>${v.desc}</span></label>`).join("")}</div></section><section class="editor-group"><h4>2. Informações do negócio</h4><div class="admin-grid">${sel("type","Tipo",Object.entries(labels))}${inp("name","Nome")}${inp("title","Título principal")}${inp("phone","Telefone")}${inp("whatsapp","WhatsApp")}${inp("instagram","Instagram")}</div>${inp("address","Endereço")}<label>Descrição<textarea data-p="description" rows="3">${esc(ed.description||"")}</textarea></label></section>`}
 function tabManual(){
  const sections=Array.isArray(ed.sections)?ed.sections:[];
  const range=(key,label,min,max,step=1,unit='px')=>`<label class="manual-range">${label}<output>${Number(ed[key]||0)}${unit}</output><input type="range" min="${min}" max="${max}" step="${step}" data-p="${key}" value="${Number(ed[key]||0)}"></label>`;
@@ -1394,7 +1409,7 @@ async function loadCentral(){
  try{
   const meResponse=await fetch("/api/auth/me",{cache:"no-store"});
   const me=await meResponse.json().catch(()=>({}));
-  if(meResponse.ok&&me.ok){centralMe=me;$("centralWho").textContent=`Você entrou como ${me.auth.username} · papel ${me.auth.role}${me.auth.siteIds?` · limitado a ${me.auth.siteIds.length} site(s)`:" · todos os sites"}.`;$("centralUsersWrap").hidden=me.auth.role!=="dono";if(me.auth.role==="dono"){loadCentralUsers();loadCentralAudit()}}
+  if(meResponse.ok&&me.ok){centralMe=me;$("centralWho").textContent=`Você entrou como ${me.auth.username} · papel ${me.auth.role}${me.auth.siteIds?` · limitado a ${me.auth.siteIds.length} site(s)`:" · todos os sites"}.`;$("centralUsersWrap").hidden=me.auth.role!=="dono";if($("centralBackupWrap"))$("centralBackupWrap").hidden=me.auth.role!=="dono";if(me.auth.role==="dono"){loadCentralUsers();loadCentralAudit();loadBackupPanel()}}
   const r=await fetch("/api/admin/central?"+centralPeriodQuery(),{cache:"no-store"});
   const d=await r.json().catch(()=>({}));
   if(!r.ok||!d.ok)throw new Error(d.error||"Não foi possível carregar a central.");
@@ -1536,4 +1551,131 @@ $("centralLegacyToggle")?.addEventListener("click",async()=>{
  const d=await r.json().catch(()=>({}));
  $("centralUsersStatus").textContent=d.message||d.error||"Configuração salva.";
  loadCentralUsers();loadCentralAudit();
+});
+
+/* ---------- V21.20.1: Backup e segurança (só dono) ---------- */
+let centralBackupText=null,centralBackupPreviewOk=false;
+const backupCountsText=c=>c?`${c.platforms||0} site(s) · ${c.publishedSites||0} publicado(s) · ${c.orders||0} pedido(s) · ${c.reservations||0} reserva(s) · ${c.leads||0} lead(s) · ${c.users||0} usuário(s)`:"";
+async function loadBackupPanel(){
+ const wrap=$("centralBackupWrap");if(!wrap)return;
+ try{
+  const r=await fetch("/api/admin/backup/status",{cache:"no-store"});const d=await r.json().catch(()=>({}));
+  if(!r.ok||!d.ok)throw new Error(d.error||"Não foi possível carregar o status do backup.");
+  const m=d.meta||{},snap=d.snapshots||{};
+  $("centralBackupStatus").textContent=
+   `Agora: ${backupCountsText(d.counts)}. `+
+   (snap.available?`Snapshots ativos (${snap.mode==="supabase"?"tabela no Supabase":"arquivos locais"}, retenção de ${snap.retention}). `:`⚠️ Snapshots automáticos indisponíveis: ${snap.reason||""} `)+
+   (m.lastSnapshotAt?`Último snapshot: ${fmtDateTime(m.lastSnapshotAt)} (${m.lastSnapshotKind||""}). `:"Nenhum snapshot ainda. ")+
+   (m.lastSnapshotStatus==="erro"&&m.lastSnapshotError?`⚠️ Última tentativa de snapshot falhou: ${m.lastSnapshotError} `:"")+
+   (m.lastExportAt?`Último backup baixado: ${fmtDateTime(m.lastExportAt)}.`:"Você ainda não baixou um backup — baixe o primeiro e guarde fora do Supabase.");
+  const rs=await fetch("/api/admin/backup/snapshots",{cache:"no-store"});const sd=await rs.json().catch(()=>({}));
+  if(rs.ok&&sd.ok){
+   $("centralSnapshots").innerHTML=(sd.snapshots||[]).length?sd.snapshots.map(sn=>`<article class="platform"><div><h3>${esc(fmtDateTime(sn.createdAt))}</h3><span class="chip">${esc(sn.kind)}</span> <span class="chip">${esc(sn.radarVersion||"")}</span></div><p>${esc(backupCountsText(sn.counts))}<br>Tamanho do estado: ${esc(Math.max(1,Math.round((sn.stateBytes||0)/1024)))} KB${sn.createdBy?" · por "+esc(sn.createdBy):""}</p><div class="links plat-actions"><button type="button" data-snapshot-restore="${esc(sn.id)}">Restaurar</button><button type="button" data-snapshot-download="${esc(sn.id)}">Baixar</button><button type="button" data-snapshot-delete="${esc(sn.id)}" class="danger">Apagar</button></div></article>`).join(""):'<div class="empty">Nenhum snapshot guardado ainda. Crie um agora ou aguarde o snapshot diário.</div>';
+  }else{
+   $("centralSnapshots").innerHTML=`<p class="hint">⚠️ ${esc(sd.error||"Snapshots indisponíveis no momento.")}</p>`;
+  }
+ }catch(e){$("centralBackupStatus").textContent="Não foi possível carregar o backup agora: "+(e.message||e)}
+ try{
+  const r=await fetch("/api/auth/recovery-codes/status",{cache:"no-store"});const d=await r.json().catch(()=>({}));
+  if(r.ok&&d.ok)$("centralRecoveryStatus").textContent=d.total?`Você tem ${d.remaining} de ${d.total} código(s) de recuperação válido(s)${d.generatedAt?", gerados em "+fmtDateTime(d.generatedAt):""}.`:"Você ainda não gerou códigos de recuperação. Gere e guarde fora do Radar.";
+  else $("centralRecoveryStatus").textContent=d.error||"";
+ }catch{}
+}
+async function backupDownload(path,body,filename){
+ const r=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+ if(!r.ok){const d=await r.json().catch(()=>({}));throw new Error(d.error||"O servidor não gerou o arquivo de backup.")}
+ const blob=await r.blob();const url=URL.createObjectURL(blob);
+ const a=document.createElement("a");a.href=url;a.download=filename;document.body.appendChild(a);a.click();a.remove();
+ setTimeout(()=>URL.revokeObjectURL(url),4000);
+}
+$("centralBackupExport")?.addEventListener("click",async()=>{
+ const password=$("centralBackupPassword").value;
+ if(!password||password.length<10){alert("Defina uma senha de pelo menos 10 caracteres para o backup. Guarde-a separada do arquivo.");return}
+ try{await backupDownload("/api/admin/backup/export",{password},"radar-backup.json");$("centralBackupPassword").value="";alert("Backup criptografado baixado. Guarde o arquivo em local seguro e a senha em outro lugar.");loadBackupPanel();loadCentralAudit()}
+ catch(e){alert(e.message||"Falha ao baixar o backup.")}
+});
+$("centralBackupExportPlain")?.addEventListener("click",async()=>{
+ const typed=prompt("ATENÇÃO: backup SEM senha pode ser lido por qualquer pessoa com o arquivo (dados de clientes, leads e hashes de senha). Digite SEM SENHA para confirmar:");
+ if(typed!=="SEM SENHA")return;
+ try{await backupDownload("/api/admin/backup/export",{confirmUnencrypted:"SEM SENHA"},"radar-backup-sem-senha.json");alert("Backup sem senha baixado. Guarde em local muito seguro e apague cópias desnecessárias.");loadBackupPanel();loadCentralAudit()}
+ catch(e){alert(e.message||"Falha ao baixar o backup.")}
+});
+$("centralSnapshotCreate")?.addEventListener("click",async()=>{
+ try{
+  const r=await fetch("/api/admin/backup/snapshots",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok||!d.ok)throw new Error(d.error||"Não foi possível criar o snapshot.");
+  alert("Snapshot criado.");loadBackupPanel();loadCentralAudit();
+ }catch(e){alert(e.message||"Falha ao criar snapshot.");loadBackupPanel()}
+});
+$("centralBackupFile")?.addEventListener("change",async e=>{
+ const file=e.target.files?.[0];centralBackupPreviewOk=false;$("centralBackupRestoreBtn").hidden=true;
+ centralBackupText=file?await file.text():null;
+ $("centralBackupPreview").innerHTML=file?`<p class="hint">Arquivo selecionado: ${esc(file.name)} (${Math.max(1,Math.round(file.size/1024))} KB). Clique em “Ver prévia do backup”.</p>`:"";
+});
+$("centralBackupPreviewBtn")?.addEventListener("click",async()=>{
+ if(!centralBackupText){alert("Selecione primeiro o arquivo de backup.");return}
+ try{
+  const r=await fetch("/api/admin/backup/preview",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({backup:centralBackupText,password:$("centralBackupRestorePassword").value||undefined})});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok||!d.ok)throw new Error(d.error||"Não foi possível ler este backup.");
+  centralBackupPreviewOk=true;$("centralBackupRestoreBtn").hidden=false;
+  // Prévia só com texto escapado: nada do arquivo importado vira HTML.
+  $("centralBackupPreview").innerHTML=`<article class="platform"><div><h3>Prévia do backup</h3><span class="chip">${d.backup.encrypted?"🔒 Criptografado":"⚠️ Sem senha"}</span></div><p>Gerado em <b>${esc(fmtDateTime(d.backup.createdAt))}</b> pelo Radar <b>${esc(d.backup.radarVersion)}</b>.<br>Contém: ${esc(backupCountsText(d.backup.counts))}.<br>Estado atual: ${esc(backupCountsText(d.current.counts))}.</p><p>${(d.warnings||[]).map(w=>esc(w)).join("<br>")}</p></article>`;
+ }catch(e){centralBackupPreviewOk=false;$("centralBackupRestoreBtn").hidden=true;alert(e.message||"Backup inválido.")}
+});
+$("centralBackupRestoreBtn")?.addEventListener("click",async()=>{
+ if(!centralBackupText||!centralBackupPreviewOk){alert("Veja a prévia do backup antes de restaurar.");return}
+ const typed=prompt("Restaurar substitui TODO o estado atual e encerra todas as sessões. Um snapshot do estado atual será criado antes, para desfazer. Digite RESTAURAR para confirmar:");
+ if(typed!=="RESTAURAR")return;
+ const send=confirmWithoutSnapshot=>fetch("/api/admin/backup/restore",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({backup:centralBackupText,password:$("centralBackupRestorePassword").value||undefined,confirm:"RESTAURAR",confirmWithoutSnapshot})});
+ try{
+  let r=await send(false);let d=await r.json().catch(()=>({}));
+  if(r.status===409&&d.canConfirmWithoutSnapshot){
+   if(!confirm(d.error+"\n\nRestaurar mesmo assim, SEM snapshot para desfazer?"))return;
+   r=await send(true);d=await r.json().catch(()=>({}));
+  }
+  if(!r.ok||!d.ok)throw new Error(d.error||"A restauração não foi concluída.");
+  alert(d.message||"Backup restaurado. Entre novamente.");location.reload();
+ }catch(e){alert(e.message||"Falha na restauração. Nada foi alterado se o servidor recusou.")}
+});
+$("centralSnapshots")?.addEventListener("click",async e=>{
+ const restore=e.target.closest("[data-snapshot-restore]"),download=e.target.closest("[data-snapshot-download]"),del=e.target.closest("[data-snapshot-delete]");
+ try{
+  if(restore){
+   const typed=prompt("Restaurar este snapshot substitui TODO o estado atual e encerra as sessões. Um snapshot do estado atual será criado antes. Digite RESTAURAR:");
+   if(typed!=="RESTAURAR")return;
+   const send=confirmWithoutSnapshot=>fetch("/api/admin/backup/snapshots/"+encodeURIComponent(restore.dataset.snapshotRestore)+"/restore",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({confirm:"RESTAURAR",confirmWithoutSnapshot})});
+   let r=await send(false);let d=await r.json().catch(()=>({}));
+   if(r.status===409&&d.canConfirmWithoutSnapshot){if(!confirm(d.error+"\n\nRestaurar mesmo assim, SEM snapshot para desfazer?"))return;r=await send(true);d=await r.json().catch(()=>({}));}
+   if(!r.ok||!d.ok)throw new Error(d.error||"A restauração não foi concluída.");
+   alert(d.message||"Snapshot restaurado. Entre novamente.");location.reload();
+  }else if(download){
+   const password=prompt("Senha para criptografar o arquivo baixado (mín. 10 caracteres). Deixe vazio só se for baixar SEM senha:");
+   if(password===null)return;
+   if(password){if(password.length<10){alert("A senha precisa ter pelo menos 10 caracteres.");return}await backupDownload("/api/admin/backup/snapshots/"+encodeURIComponent(download.dataset.snapshotDownload)+"/download",{password},"radar-snapshot.json");}
+   else{
+    const typed=prompt("ATENÇÃO: baixar SEM senha expõe os dados a quem tiver o arquivo. Digite SEM SENHA para confirmar:");
+    if(typed!=="SEM SENHA")return;
+    await backupDownload("/api/admin/backup/snapshots/"+encodeURIComponent(download.dataset.snapshotDownload)+"/download",{confirmUnencrypted:"SEM SENHA"},"radar-snapshot-sem-senha.json");
+   }
+   loadCentralAudit();
+  }else if(del){
+   if(!confirm("Apagar este snapshot de vez? Ele deixa de servir para desfazer uma restauração."))return;
+   const r=await fetch("/api/admin/backup/snapshots/"+encodeURIComponent(del.dataset.snapshotDelete),{method:"DELETE"});
+   const d=await r.json().catch(()=>({}));if(!r.ok||!d.ok)throw new Error(d.error||"Falha ao apagar o snapshot.");
+   loadBackupPanel();loadCentralAudit();
+  }
+ }catch(err){alert(err.message||"Falha na ação do snapshot.")}
+});
+$("centralRecoveryGenerate")?.addEventListener("click",async()=>{
+ if(!confirm("Gerar novos códigos de recuperação? Os códigos anteriores param de funcionar na hora. Guarde os novos fora do Radar."))return;
+ try{
+  const r=await fetch("/api/auth/recovery-codes",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok||!d.ok)throw new Error(d.error||"Não foi possível gerar os códigos.");
+  // textContent: código nunca vira HTML; mostrado uma única vez.
+  $("centralRecoveryCodes").textContent=(d.codes||[]).join("\n")+"\n\n"+(d.warning||"");
+  loadBackupPanel();loadCentralAudit();
+ }catch(e){alert(e.message||"Falha ao gerar códigos.")}
 });

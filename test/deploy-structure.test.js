@@ -13,6 +13,8 @@ const requiredModules = [
   "../lib/leads.js",
   "../lib/auth.js",
   "../lib/reports.js",
+  "../lib/backup.js",
+  "../lib/security.js",
 ];
 
 test("todos os módulos importados pelo servidor existem no pacote", () => {
@@ -33,12 +35,14 @@ test("cópias de compatibilidade permanecem sincronizadas com os módulos canôn
   assert.equal(fs.readFileSync(new URL("../leads.js", import.meta.url), "utf8"), fs.readFileSync(new URL("../lib/leads.js", import.meta.url), "utf8"));
   assert.equal(fs.readFileSync(new URL("../auth.js", import.meta.url), "utf8"), fs.readFileSync(new URL("../lib/auth.js", import.meta.url), "utf8"));
   assert.equal(fs.readFileSync(new URL("../reports.js", import.meta.url), "utf8"), fs.readFileSync(new URL("../lib/reports.js", import.meta.url), "utf8"));
+  assert.equal(fs.readFileSync(new URL("../backup.js", import.meta.url), "utf8"), fs.readFileSync(new URL("../lib/backup.js", import.meta.url), "utf8"));
+  assert.equal(fs.readFileSync(new URL("../security.js", import.meta.url), "utf8"), fs.readFileSync(new URL("../lib/security.js", import.meta.url), "utf8"));
 });
 
 test("pacote e configuração Render possuem comandos de execução", () => {
   const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   const render = fs.readFileSync(new URL("../render.yaml", import.meta.url), "utf8");
-  assert.equal(pkg.version, "21.20.0");
+  assert.equal(pkg.version, "21.20.1");
   assert.equal(pkg.scripts.start, "node server.js");
   assert.match(render, /buildCommand: npm install/);
   assert.match(render, /startCommand: npm start/);
