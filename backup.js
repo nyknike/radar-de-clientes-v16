@@ -23,7 +23,7 @@
 //   executado: é só JSON validado, sem eval e sem HTML.
 import crypto from "node:crypto";
 
-export const RADAR_VERSION = "V21.20.2";
+export const RADAR_VERSION = "V21.20.3";
 export const BACKUP_FORMAT = "radar-backup";
 export const BACKUP_ENCRYPTED_FORMAT = "radar-backup-encrypted";
 export const BACKUP_FORMAT_VERSION = 1;
@@ -163,7 +163,7 @@ export function assertCompatibleVersion(radarVersion, formatVersion) {
     throw new BackupError(`Backup de versão desconhecida (${String(radarVersion || "sem versão").slice(0, 20)}). Restauração recusada.`, "backup_incompatible");
   }
   const minor = Number(match[1]), patch = Number(match[2]);
-  // V21.20.2: limite derivado da versão instalada (antes era fixo em
+  // V21.20.3: limite derivado da versão instalada (antes era fixo em
   // 20.1 e recusaria backup da própria versão após o bump).
   const current = /^V21\.(\d+)\.(\d+)$/.exec(RADAR_VERSION);
   const curMinor = current ? Number(current[1]) : 20;

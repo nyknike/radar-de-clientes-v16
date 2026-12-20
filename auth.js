@@ -44,6 +44,9 @@ export const ACTIONS = {
   // V21.20.1: backup/restauração/snapshots mexem no estado inteiro:
   // só o dono (não entra na lista de nenhum outro papel abaixo).
   "backup.manage": "global",
+  // V21.20.3: registrar domínio gasta dinheiro de verdade e é
+  // irreversível: só o dono dispara (não entra em nenhum outro papel).
+  "domains.provision": "site",
 };
 
 // Matriz de permissões (papel -> ações). O dono tem tudo. Credenciais de

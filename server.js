@@ -51,6 +51,8 @@ const { securityHeaders } = await importWithRootFallback("./lib/security.js", ".
 const reportsModule = await importWithRootFallback("./lib/reports.js", "./reports.js", "de relatórios da central");
 const { parsePeriod, buildCentral, buildSalesReport, salesReportCsv, sitesReportCsv, siteCatalog, todayLocal } = reportsModule;
 const { GENERATOR_VERSION, normalizeDomain, domainCanonicalKey, hostMatchesDomain, findDomainConflict, dnsInstructions, verifyDomain, stampPublication, normalizePublishTrigger, sitePublishSummary } = await importWithRootFallback("./lib/publishing.js", "./publishing.js", "de publicação/domínios");
+const registrarModule = await importWithRootFallback("./lib/registrar.js", "./registrar.js", "do domínio automático");
+const { registrarConfig, publicRegistrarStatus, createRegistrarClient, provisionDomain, validateRegistrableDomain, publicDomainAutomation, expiryAlert, RegistrarError } = registrarModule;
 const { parseCredentialsKey, credentialsKeyConfigured, encryptSecret, decryptSecret, maskSecret, publicPaymentConfig, buildExternalReference, parseExternalReference, mapMercadoPagoStatus, verifyWebhookSignature, createMercadoPagoClient, MercadoPagoError } = paymentsModule;
 const execFileAsync = promisify(execFile);
 
@@ -726,13 +728,13 @@ app.post("/api/ai/generate-image", adminAuth, requirePerm("ai.use"), async (req,
 app.get("/api/health", async (_req,res)=>{
   await stateReady;
   if(isProduction && !storage.connected && Date.now()-lastRemoteAttemptAt>20000) await loadRemoteState();
-  res.status(200).json({ok:true,version:"V21.20.2",persistentStorage:storage.connected,storage:{configured:storage.configured,connected:storage.connected,error:storage.connected?null:storage.error,checkedAt:storage.checkedAt},integrations:cfg,payments:{enabled:credentialsKeyConfigured(),encryptionConfigured:credentialsKeyConfigured(),connectedSites:Object.keys(state.paymentConfigs||{}).length},publishing:{generatorVersion:GENERATOR_VERSION,cloudflareConfigured:Boolean(process.env.CLOUDFLARE_API_TOKEN&&process.env.CLOUDFLARE_ACCOUNT_ID),publishedSites:state.publishedSites.length,customDomains:domainEntries().length,domainsActive:Object.values(state.publishing||{}).filter(x=>x?.customDomain&&x?.domainStatus==="ativo").length,autoRepublishSites:Object.values(state.publishing||{}).filter(x=>x?.autoRepublish===true).length},leads:leadSummary(state.leads||[]),backup:{snapshotsMode:snapshotMode(),snapshotsAvailable:snapshotMode()==="local"?true:snapshotTableState.available,lastSnapshotAt:state.backupMeta?.lastSnapshotAt||null,lastSnapshotStatus:state.backupMeta?.lastSnapshotStatus||null,lastExportAt:state.backupMeta?.lastExportAt||null}});
+  res.status(200).json({ok:true,version:"V21.20.3",persistentStorage:storage.connected,storage:{configured:storage.configured,connected:storage.connected,error:storage.connected?null:storage.error,checkedAt:storage.checkedAt},integrations:cfg,payments:{enabled:credentialsKeyConfigured(),encryptionConfigured:credentialsKeyConfigured(),connectedSites:Object.keys(state.paymentConfigs||{}).length},publishing:{generatorVersion:GENERATOR_VERSION,cloudflareConfigured:Boolean(process.env.CLOUDFLARE_API_TOKEN&&process.env.CLOUDFLARE_ACCOUNT_ID),publishedSites:state.publishedSites.length,customDomains:domainEntries().length,domainsActive:Object.values(state.publishing||{}).filter(x=>x?.customDomain&&x?.domainStatus==="ativo").length,autoRepublishSites:Object.values(state.publishing||{}).filter(x=>x?.autoRepublish===true).length},domainsAuto:{configured:registrarConfig().configured,provider:registrarConfig().provider,provisioned:Object.values(state.publishing||{}).filter(x=>x?.domainAutomation?.domain).length,expiringSoon:Object.values(state.publishing||{}).filter(x=>expiryAlert(x?.domainAutomation?.expiresAt)).length},leads:leadSummary(state.leads||[]),backup:{snapshotsMode:snapshotMode(),snapshotsAvailable:snapshotMode()==="local"?true:snapshotTableState.available,lastSnapshotAt:state.backupMeta?.lastSnapshotAt||null,lastSnapshotStatus:state.backupMeta?.lastSnapshotStatus||null,lastExportAt:state.backupMeta?.lastExportAt||null}});
 });
 
 // Status público mostra apenas se variáveis existem; nunca devolve valores secretos.
 app.get("/api/integrations/status", (_req,res)=>{
   res.setHeader("Cache-Control", "no-store");
-  res.json({ok:true,version:"V21.20.2",integrations:getIntegrationStatus()});
+  res.json({ok:true,version:"V21.20.3",integrations:getIntegrationStatus()});
 });
 
 // O servidor é a fonte compartilhada dos dados entre dispositivos.
@@ -914,7 +916,7 @@ app.put("/api/public-sites/:id", adminAuth, requirePerm("sites.publish",siteFrom
 });
 app.get("/api/public-status", async (_req,res)=>{
   if(!await requireStorage(res)) return;
-  res.json({ok:true,version:"V21.20.2",persistentStorage:storage.connected,sales:state.sales.length,platforms:state.platforms.length,publishedSites:state.publishedSites.length});
+  res.json({ok:true,version:"V21.20.3",persistentStorage:storage.connected,sales:state.sales.length,platforms:state.platforms.length,publishedSites:state.publishedSites.length});
 });
 
 app.post("/api/demo/:id/event", async (req,res)=>{
@@ -1790,7 +1792,7 @@ app.get("/api/admin/central",adminAuth,requirePerm("central.view"),async(req,res
   if(!await requireStorage(res))return;
   const {central}=centralForRequest(req);
   res.setHeader("Cache-Control","no-store");
-  res.json({ok:true,version:"V21.20.2",auth:{username:req.auth.username,role:req.auth.role,siteIds:req.auth.siteIds??null},...central,note:"Valores calculados dos pedidos, reservas, pagamentos, estoque, publicações e visitas agregadas guardados pelo Radar. Período inclusivo em America/Sao_Paulo."});
+  res.json({ok:true,version:"V21.20.3",auth:{username:req.auth.username,role:req.auth.role,siteIds:req.auth.siteIds??null},...central,note:"Valores calculados dos pedidos, reservas, pagamentos, estoque, publicações e visitas agregadas guardados pelo Radar. Período inclusivo em America/Sao_Paulo."});
 });
 app.get("/api/admin/reports/sales",adminAuth,requirePerm("reports.view",req=>req.query.siteId||null),async(req,res)=>{
   if(!await requireStorage(res))return;
@@ -1798,7 +1800,7 @@ app.get("/api/admin/reports/sales",adminAuth,requirePerm("reports.view",req=>req
   const siteIds=allowedSiteIds(req.auth,siteCatalog(state).map(s=>s.id));
   const report=buildSalesReport(state,{period,siteIds,siteId:req.query.siteId||null});
   res.setHeader("Cache-Control","no-store");
-  res.json({ok:true,version:"V21.20.2",...report});
+  res.json({ok:true,version:"V21.20.3",...report});
 });
 function sendCsv(res,filename,csv){
   res.setHeader("Content-Type","text/csv; charset=utf-8");
@@ -2694,7 +2696,7 @@ function leadsResponse(req) {
   };
   const leads = filterLeads(state.leads || [], filters);
   return {
-    ok: true, version: "V21.20.2", leads,
+    ok: true, version: "V21.20.3", leads,
     summary: leadSummary(state.leads || []),
     statuses: LEAD_STATUSES, priorities: LEAD_PRIORITIES, channels: CONTACT_CHANNELS,
     note: "Análise calculada só dos dados cadastrados/confirmados por você. \"Não informado\" não é prova de ausência. Nenhum contato é automático.",
@@ -2990,6 +2992,8 @@ function domainResponse(req, siteId) {
     domainCheckedAt: info.domainCheckedAt || null,
     domainDetail: info.domainDetail || null,
     autoRepublish: info.autoRepublish === true,
+    automation: publicDomainAutomation(info),
+    registrar: publicRegistrarStatus(registrarConfig()),
     instructions: domain ? dnsInstructions({ domain, radarHost: radarHost(req) }) : null,
   };
 }
@@ -3082,6 +3086,154 @@ app.post("/api/admin/sites/:id/domain/verify", adminAuth, requirePerm("domains.m
   });
 });
 
+
+// --- V21.20.3: domínio automático (registrador plugável) ------------------
+// Pagamento fica por último (decisão do dono): provisionDomain() é o
+// caminho que o evento "pagamento confirmado" vai chamar. Enquanto ele
+// não existe, só o dono dispara manualmente por aqui (domains.provision),
+// com as mesmas travas: disponibilidade/preço na hora, teto, extensão
+// permitida, idempotência por site+domínio, sem registrar/cobrar 2x.
+function domainExpiryAlerts() {
+  return Object.entries(state.publishing || {})
+    .map(([id, info]) => ({ siteId: id, automation: publicDomainAutomation(info) }))
+    .filter(x => x.automation?.expiryAlert)
+    .map(x => ({ siteId: x.siteId, domain: x.automation.domain, expiresAt: x.automation.expiresAt, autoRenew: x.automation.autoRenew, ...x.automation.expiryAlert }));
+}
+
+app.get("/api/admin/domains/registrar/status", adminAuth, requirePerm("domains.provision"), async (req, res) => {
+  if (!await requireStorage(res)) return;
+  res.json({ ok: true, registrar: publicRegistrarStatus(registrarConfig()), expiryAlerts: domainExpiryAlerts() });
+});
+
+// Busca de nome: disponibilidade e preço reais do registrador, sem cobrar.
+const domainSearchTimes = new Map();
+app.get("/api/admin/domains/search", adminAuth, requirePerm("domains.provision"), async (req, res) => {
+  if (!await requireStorage(res)) return;
+  const config = registrarConfig();
+  const client = createRegistrarClient(config);
+  if (!client) return res.status(503).json({ ok: false, error: publicRegistrarStatus(config).detail, registrar: publicRegistrarStatus(config) });
+  const query = String(req.query.q || "").trim().toLowerCase();
+  if (!query || query.length > 80) return res.status(400).json({ ok: false, error: "Informe o nome para buscar (ex.: cantinadobairro ou cantinadobairro.com)." });
+  const key = req.auth?.username || "dono";
+  const now = Date.now();
+  if (now - (domainSearchTimes.get(key) || 0) < 2000) return res.status(429).json({ ok: false, error: "Aguarde 2 segundos entre buscas de domínio." });
+  domainSearchTimes.set(key, now);
+  try {
+    let results;
+    if (query.includes(".")) {
+      const validated = validateRegistrableDomain(query, config.allowedTlds);
+      if (!validated.ok) return res.status(400).json({ ok: false, error: validated.error });
+      results = [await client.check(validated.domain)];
+    } else {
+      results = await client.search(query, config.allowedTlds);
+    }
+    const candidates = results
+      .filter(x => x.domain && config.allowedTlds.includes(x.domain.split(".").pop()))
+      .slice(0, 12)
+      .map(x => ({ ...x, withinCap: x.price != null && x.price <= config.maxPrice && !(x.premium && !config.allowPremium) }));
+    res.json({ ok: true, query, registrar: publicRegistrarStatus(config), candidates });
+  } catch (error) {
+    res.status(error instanceof RegistrarError ? error.status : 502).json({ ok: false, error: error.message || "Falha ao buscar domínios." });
+  }
+});
+
+// Gatilho do provisionamento (o mesmo que o pagamento confirmado chamará).
+// Exige confirmação explícita porque registrar gasta dinheiro e não tem
+// reembolso. Disparo duplo com o mesmo site+domínio é idempotente.
+app.post("/api/admin/sites/:id/domain/provision", adminAuth, requirePerm("domains.provision", siteFromParam), async (req, res) => {
+  if (!await requireStorage(res)) return;
+  const id = String(req.params.id || "").trim();
+  if (!id || id.length > 120 || !siteExists(id)) return res.status(404).json({ ok: false, error: "Site não encontrado. Salve/publique o projeto antes de registrar o domínio." });
+  if (req.body?.confirm !== "REGISTRAR") return res.status(400).json({ ok: false, error: "Registro de domínio gasta dinheiro de verdade e não tem reembolso. Confirme enviando confirm: \"REGISTRAR\"." });
+  const config = registrarConfig();
+  const client = createRegistrarClient(config);
+  if (!client) return res.status(503).json({ ok: false, error: publicRegistrarStatus(config).detail, registrar: publicRegistrarStatus(config) });
+  const validated = validateRegistrableDomain(req.body?.domain, config.allowedTlds);
+  if (!validated.ok) return res.status(400).json({ ok: false, error: validated.error });
+  const domain = validated.domain;
+  const conflict = findDomainConflict(domainEntries(), domain, id);
+  if (conflict) return res.status(409).json({ ok: false, error: `O domínio ${domain} já está cadastrado para outro site do Radar. Nada foi cobrado.` });
+  const autoRenew = req.body?.autoRenew === true;
+  const trigger = req.body?.trigger === "payment_confirmed" ? "payment_confirmed" : "manual_owner";
+  await withOrderMutation(async () => {
+    const previous = publishingInfoForSite(id);
+    const existing = previous.domainAutomation?.domain === domain ? previous.domainAutomation : null;
+    const history = [...(existing?.history || [])];
+    try {
+      const result = await provisionDomain({
+        client, config, domain, radarHost: radarHost(req), existing, autoRenew,
+        onStep: entry => history.push(entry),
+      });
+      const at = new Date().toISOString();
+      setPublishingInfo(id, {
+        customDomain: domain,
+        domainStatus: "propagando",
+        domainCheckedAt: null,
+        domainDetail: `Domínio ${domain} registrado automaticamente (${result.provider}) e DNS apontado para o Radar. Aguardando propagação/HTTPS: use Verificar.`,
+        domainAutomation: {
+          domain, provider: result.provider, status: result.status,
+          price: result.price, currency: result.currency,
+          registeredAt: existing?.registeredAt || at, expiresAt: result.expiresAt,
+          autoRenew: result.autoRenew, trigger, lastError: null,
+          history: history.slice(-24), updatedAt: at,
+        },
+        updatedAt: at,
+      });
+      const platform = state.platforms.find(x => String(x.id) === id);
+      if (platform) platform.domain = domain;
+      const record = state.publishedSites.find(x => String(x.id) === id);
+      if (record?.platform) record.platform = { ...record.platform, domain };
+      recordAudit(req, "domains.provision", { siteId: id, detail: `Domínio ${domain} ${result.alreadyRegistered ? "retomado (já registrado, sem nova cobrança)" : `registrado via ${result.provider} por ${result.currency} ${result.price}`} (gatilho: ${trigger}).` });
+      if (!await persistState()) return res.status(500).json({ ok: false, error: "O domínio foi processado, mas não foi possível salvar o estado. Não dispare de novo: confira o status e use Retomar." });
+      res.json({ ok: true, message: result.alreadyRegistered ? `Domínio ${domain} já estava registrado; DNS reapontado sem nova cobrança.` : `Domínio ${domain} registrado e apontado para este site. Aguardando propagação/HTTPS.`, ...domainResponse(req, id) });
+    } catch (error) {
+      // Falha: grava o erro visível. Se o registro já tinha acontecido numa
+      // tentativa anterior, o estado "registrado" é preservado para a
+      // retomada nunca registrar/cobrar de novo.
+      const at = new Date().toISOString();
+      const wasRegistered = existing && ["registrado", "propagando", "ativo"].includes(existing.status);
+      setPublishingInfo(id, {
+        domainAutomation: {
+          ...(existing || { domain, provider: config.provider, price: null, currency: "USD", registeredAt: null, expiresAt: null, autoRenew }),
+          domain, status: wasRegistered ? existing.status : "erro",
+          lastError: String(error.message || "Falha no provisionamento.").slice(0, 400),
+          history: [...history, { step: "erro", detail: String(error.message || "Falha.").slice(0, 300), at }].slice(-24),
+          updatedAt: at,
+        },
+        updatedAt: at,
+      });
+      recordAudit(req, "domains.provision.error", { siteId: id, detail: `Falha ao provisionar ${domain}: ${String(error.message || "").slice(0, 200)}` });
+      await persistState();
+      res.status(error instanceof RegistrarError ? error.status : 502).json({ ok: false, error: error.message || "Falha ao provisionar o domínio.", automation: publicDomainAutomation(publishingInfoForSite(id)) });
+    }
+  });
+});
+
+// Renovação automática: desligada por padrão; só o dono liga/desliga.
+app.put("/api/admin/sites/:id/domain/auto-renew", adminAuth, requirePerm("domains.provision", siteFromParam), async (req, res) => {
+  if (!await requireStorage(res)) return;
+  const id = String(req.params.id || "").trim();
+  if (!id || !siteExists(id)) return res.status(404).json({ ok: false, error: "Site não encontrado." });
+  if (typeof req.body?.autoRenew !== "boolean") return res.status(400).json({ ok: false, error: "Informe autoRenew como true ou false." });
+  const info = publishingInfoForSite(id);
+  if (!info.domainAutomation?.domain) return res.status(409).json({ ok: false, error: "Este site ainda não tem domínio registrado automaticamente." });
+  const config = registrarConfig();
+  const client = createRegistrarClient(config);
+  if (!client) return res.status(503).json({ ok: false, error: publicRegistrarStatus(config).detail });
+  try {
+    await client.setAutoRenew(info.domainAutomation.domain, req.body.autoRenew);
+  } catch (error) {
+    return res.status(error instanceof RegistrarError ? error.status : 502).json({ ok: false, error: error.message });
+  }
+  await withOrderMutation(async () => {
+    const at = new Date().toISOString();
+    setPublishingInfo(id, { domainAutomation: { ...info.domainAutomation, autoRenew: req.body.autoRenew, updatedAt: at }, updatedAt: at });
+    recordAudit(req, "domains.auto_renew", { siteId: id, detail: `Renovação automática de ${info.domainAutomation.domain} ${req.body.autoRenew ? "ligada" : "desligada"} pelo dono.` });
+    if (!await persistState()) return res.status(500).json({ ok: false, error: "Não foi possível salvar a renovação automática." });
+    res.json({ ok: true, ...domainResponse(req, id) });
+  });
+});
+
 // Compatibilidade com o botão antigo "Verificar conexão do domínio":
 // agora cadastra de verdade (validação + unicidade + instruções DNS),
 // sem presumir que o domínio já está conectado/ativo.
@@ -3136,7 +3288,7 @@ app.get("/", async (req,res)=>{
 
 // IMPORTANTE: as rotas públicas vêm antes dos arquivos estáticos.
 // Assim /site/ID sempre entrega o shell do Radar, que então consulta /api/site/ID.
-// V21.20.2: robots/sitemap sem expor painel nem API; só sites publicados.
+// V21.20.3: robots/sitemap sem expor painel nem API; só sites publicados.
 app.get("/robots.txt", (req,res)=>{
   const base=(process.env.PUBLIC_BASE_URL||`https://${req.get("host")||""}`).replace(/\/$/,"");
   res.type("text/plain").send(["User-agent: *","Allow: /site/","Disallow: /api/","Disallow: /admin.html","Disallow: /demo/","",`Sitemap: ${base}/sitemap.xml`,""].join("\n"));
@@ -3151,10 +3303,10 @@ app.get("/sitemap.xml", async (req,res)=>{
 
 app.use(express.static(ROOT));
 
-// V21.20.2: 404 amigável (API responde JSON claro; página mostra identidade
+// V21.20.3: 404 amigável (API responde JSON claro; página mostra identidade
 // do Radar com caminho de volta, sem vazar detalhe interno).
 app.use((req,res)=>{
   if(req.path.startsWith("/api/")) return res.status(404).json({ok:false,error:"Endereço não encontrado. Confira o link e tente novamente."});
   res.status(404).type("html").send('<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Página não encontrada · Radar de Clientes</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#09111c;color:#edf2f8;font:16px/1.55 system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;padding:20px;box-sizing:border-box}main{max-width:440px;text-align:center}h1{font-size:26px;margin:0 0 10px}p{color:#aeb9c8}a{display:inline-block;margin-top:14px;background:#5d70ff;color:#fff;text-decoration:none;font-weight:700;padding:12px 20px;border-radius:11px}</style></head><body><main><h1>Página não encontrada</h1><p>O link pode estar incompleto ou a página não existe mais. Confira o endereço e tente novamente.</p><a href="/">Voltar ao início</a></main></body></html>');
 });
-app.listen(PORT,()=>console.log(`Radar backend V21.20.2 em http://localhost:${PORT}`));
+app.listen(PORT,()=>console.log(`Radar backend V21.20.3 em http://localhost:${PORT}`));

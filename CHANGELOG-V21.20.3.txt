@@ -1,0 +1,33 @@
+V21.20.3 — DOMÍNIO AUTOMÁTICO
+==============================
+
+Novo:
+- lib/registrar.js (+ cópia registrar.js na raiz): interface única de
+  registrador com Cloudflare Registrar API (beta) como principal e
+  Porkbun (saldo pré-pago) como alternativa, plugáveis por variável de
+  ambiente. Sem credencial: desligado com erro claro, resto intacto.
+- Fluxo automático completo (o caminho que o "pagamento confirmado"
+  chamará; pagamento fica por último, decisão do dono): disponibilidade
+  e preço na hora → travas (ocupado/premium/teto de preço/extensão) →
+  registro idempotente por site+domínio → DNS automático (raiz + www
+  para o Radar) → status propagando → ativo só após verificação
+  DNS/HTTPS existente → histórico/auditoria sem segredos.
+- Falha depois do registro preserva o estado "registrado": retomar só
+  refaz etapas seguras, nunca registra/cobra de novo.
+- Expiração guardada com alerta na Central 30/7 dias antes e no
+  vencimento; renovação automática desligada por padrão, só o dono liga.
+- UI mínima na aba final do editor (buscar nome, disponibilidade/preço,
+  registrar e conectar, status, retomar, renovação) reaproveitando as
+  classes existentes; style.css idêntico ao da V21.20.2.
+- Permissão nova domains.provision, só do dono (403 para os demais).
+- /api/health ganha domainsAuto (configurado/provedor/contagens, sem
+  segredo). README-V21.20.3.txt com passo a passo de conexão e limites
+  (.com.br fora; conta/cartão do registrador precisam de titular adulto).
+
+Reutilizado da V21.18.0 (sem duplicar): validação/unicidade de domínio,
+instruções DNS, verificação anti-SSRF e roteamento por Host.
+
+Testes: suíte completa anterior + 14 novos com mock do registrador
+(disponibilidade, teto, ocupado, premium, idempotência, falha sem
+conectar, permissão negada, sem credencial com pedido R$ 49,90 intacto).
+Nada testado com registrador real/conta real; nenhum push/deploy.

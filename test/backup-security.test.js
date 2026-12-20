@@ -89,7 +89,7 @@ test("backup sem senha: checksum, versão incompatível e estrutura recusados", 
   const old = buildBackupPayload(seedState());
   old.radarVersion = "V21.20.0";
   assert.equal(parseBackup(old).payload.radarVersion, "V21.20.0");
-  assert.equal(RADAR_VERSION, "V21.20.2");
+  assert.equal(RADAR_VERSION, "V21.20.3");
 });
 
 // --- Unidade: headers e códigos de recuperação ------------------------------
@@ -198,10 +198,10 @@ test.before(async () => {
   }
 });
 
-test("HTTP: health V21.20.2 e headers em painel, API e site gerado", async () => {
+test("HTTP: health V21.20.3 e headers em painel, API e site gerado", async () => {
   const healthRes = await fetch(`${main.url}/api/health`);
   const health = await healthRes.json();
-  assert.equal(health.version, "V21.20.2");
+  assert.equal(health.version, "V21.20.3");
   assert.equal(health.backup.snapshotsMode, "local");
   for (const url of ["/api/health", "/", "/site/site1", "/style.css", "/api/admin/central"]) {
     const r = await fetch(main.url + url);

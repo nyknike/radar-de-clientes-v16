@@ -198,9 +198,9 @@ async function createUser(username, role, siteIds = null) {
   return r.data.user;
 }
 
-test("HTTP: health V21.20.2, central exige login e segredo atual vale como dono", async () => {
+test("HTTP: health V21.20.3, central exige login e segredo atual vale como dono", async () => {
   const health = await (await fetch(`${base}/api/health`)).json();
-  assert.equal(health.version, "V21.20.2");
+  assert.equal(health.version, "V21.20.3");
   const denied = await call("GET", "/api/admin/central", undefined, { "Content-Type": "application/json" });
   assert.equal(denied.status, 401);
   const central = await call("GET", "/api/admin/central?from=2026-12-01&to=2026-12-31");

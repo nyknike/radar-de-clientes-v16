@@ -6,7 +6,7 @@ import path from "node:path";
 import vm from "node:vm";
 import { spawn } from "node:child_process";
 
-// V21.20.2 — acabamento profissional cirúrgico: SEO/OG/favicon do site
+// V21.20.3 — acabamento profissional cirúrgico: SEO/OG/favicon do site
 // gerado, alt significativo, rodapé discreto, foco visível, modal de
 // acesso em tela estreita, robots/sitemap, 404 amigável, health sem
 // host/código cru e status de backup com tamanho do estado.
@@ -144,9 +144,9 @@ test.before(async () => {
   });
 });
 
-test("HTTP: health V21.20.2 sem host nem código cru", async () => {
+test("HTTP: health V21.20.3 sem host nem código cru", async () => {
   const health = await (await fetch(`${main.url}/api/health`)).json();
-  assert.equal(health.version, "V21.20.2");
+  assert.equal(health.version, "V21.20.3");
   assert.equal(health.ok, true);
   assert.equal("host" in health.storage, false);
   assert.equal("failureCode" in health.storage, false);
@@ -190,7 +190,7 @@ test("HTTP: status do backup traz tamanho do estado (só dono)", async () => {
   const r = await fetch(`${main.url}/api/admin/backup/status`, { headers });
   assert.equal(r.status, 200);
   const data = await r.json();
-  assert.equal(data.version, "V21.20.2");
+  assert.equal(data.version, "V21.20.3");
   assert.ok(Number.isInteger(data.stateBytes) && data.stateBytes > 0);
   const anon = await fetch(`${main.url}/api/admin/backup/status`);
   assert.equal(anon.status, 401);
