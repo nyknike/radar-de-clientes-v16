@@ -197,10 +197,10 @@ function callWithHost(urlPath, host) {
   });
 }
 
-test("health V21.20.1 com resumo de publicação e painel de vários sites", async () => {
+test("health V21.20.2 com resumo de publicação e painel de vários sites", async () => {
   const health = await (await fetch(`${base}/api/health`)).json();
-  assert.equal(health.version, "V21.20.1");
-  assert.equal(health.publishing.generatorVersion, "V21.20.1");
+  assert.equal(health.version, "V21.20.2");
+  assert.equal(health.publishing.generatorVersion, "V21.20.2");
   assert.equal(health.publishing.publishedSites, 2);
   assert.equal(health.publishing.customDomains, 0);
 
@@ -265,7 +265,7 @@ test("republicação em lote e automática registram quando/versão; prévia nã
 
   const auto = await call("PUT", "/api/public-sites/site1", { platform: platform1, html: "<!doctype html><html><body>Massa R$ 49,90</body></html>", trigger: "auto" });
   assert.equal(auto.data.trigger, "auto");
-  assert.equal(auto.data.generatorVersion, "V21.20.1");
+  assert.equal(auto.data.generatorVersion, "V21.20.2");
   assert.ok(auto.data.lastPublishedAt);
 
   const batch = await call("POST", "/api/admin/publish/batch", { ids: ["site1", "site2", "nao-existe"], cloudflare: true });
@@ -277,7 +277,7 @@ test("republicação em lote e automática registram quando/versão; prévia nã
   const panel = await call("GET", "/api/admin/sites");
   const site1 = panel.data.sites.find(s => s.id === "site1");
   assert.equal(site1.publishCount, 2, "automática + lote registrados");
-  assert.equal(site1.generatorVersion, "V21.20.1");
+  assert.equal(site1.generatorVersion, "V21.20.2");
   assert.ok(site1.lastPublishedAt);
   assert.equal(site1.customDomain, "www.cantina-exemplo.com.br");
 
@@ -307,7 +307,7 @@ test("interface: painel de sites, lote, domínio/DNS e republicação automátic
   const app = fs.readFileSync(new URL("../app.js", import.meta.url), "utf8");
   assert.match(html, /id="publishingPanel"/);
   assert.match(html, /id="publishingBatch"/);
-  assert.match(html, /V21\.20\.1/);
+  assert.match(html, /V21\.20\.2/);
   for (const marker of ["loadPublishingPanel", "batchRepublishAll", "scheduleAutoRepublish", "loadDomainPanel", "verifySiteDomainFromEditor", "data-pub-republish", "data-pub-verify", "__RADAR_CUSTOM_SITE_ID__"]) {
     assert.ok(app.includes(marker), `marcador ausente no app.js: ${marker}`);
   }

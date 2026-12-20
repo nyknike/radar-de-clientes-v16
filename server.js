@@ -726,13 +726,13 @@ app.post("/api/ai/generate-image", adminAuth, requirePerm("ai.use"), async (req,
 app.get("/api/health", async (_req,res)=>{
   await stateReady;
   if(isProduction && !storage.connected && Date.now()-lastRemoteAttemptAt>20000) await loadRemoteState();
-  res.status(200).json({ok:true,version:"V21.20.1",persistentStorage:storage.connected,storage:{configured:storage.configured,connected:storage.connected,error:storage.connected?null:storage.error,host:storage.host,failureCode:storage.failureCode,failureHint:storage.failureHint,checkedAt:storage.checkedAt},integrations:cfg,payments:{enabled:credentialsKeyConfigured(),encryptionConfigured:credentialsKeyConfigured(),connectedSites:Object.keys(state.paymentConfigs||{}).length},publishing:{generatorVersion:GENERATOR_VERSION,cloudflareConfigured:Boolean(process.env.CLOUDFLARE_API_TOKEN&&process.env.CLOUDFLARE_ACCOUNT_ID),publishedSites:state.publishedSites.length,customDomains:domainEntries().length,domainsActive:Object.values(state.publishing||{}).filter(x=>x?.customDomain&&x?.domainStatus==="ativo").length,autoRepublishSites:Object.values(state.publishing||{}).filter(x=>x?.autoRepublish===true).length},leads:leadSummary(state.leads||[]),backup:{snapshotsMode:snapshotMode(),snapshotsAvailable:snapshotMode()==="local"?true:snapshotTableState.available,lastSnapshotAt:state.backupMeta?.lastSnapshotAt||null,lastSnapshotStatus:state.backupMeta?.lastSnapshotStatus||null,lastExportAt:state.backupMeta?.lastExportAt||null}});
+  res.status(200).json({ok:true,version:"V21.20.2",persistentStorage:storage.connected,storage:{configured:storage.configured,connected:storage.connected,error:storage.connected?null:storage.error,checkedAt:storage.checkedAt},integrations:cfg,payments:{enabled:credentialsKeyConfigured(),encryptionConfigured:credentialsKeyConfigured(),connectedSites:Object.keys(state.paymentConfigs||{}).length},publishing:{generatorVersion:GENERATOR_VERSION,cloudflareConfigured:Boolean(process.env.CLOUDFLARE_API_TOKEN&&process.env.CLOUDFLARE_ACCOUNT_ID),publishedSites:state.publishedSites.length,customDomains:domainEntries().length,domainsActive:Object.values(state.publishing||{}).filter(x=>x?.customDomain&&x?.domainStatus==="ativo").length,autoRepublishSites:Object.values(state.publishing||{}).filter(x=>x?.autoRepublish===true).length},leads:leadSummary(state.leads||[]),backup:{snapshotsMode:snapshotMode(),snapshotsAvailable:snapshotMode()==="local"?true:snapshotTableState.available,lastSnapshotAt:state.backupMeta?.lastSnapshotAt||null,lastSnapshotStatus:state.backupMeta?.lastSnapshotStatus||null,lastExportAt:state.backupMeta?.lastExportAt||null}});
 });
 
 // Status público mostra apenas se variáveis existem; nunca devolve valores secretos.
 app.get("/api/integrations/status", (_req,res)=>{
   res.setHeader("Cache-Control", "no-store");
-  res.json({ok:true,version:"V21.20.1",integrations:getIntegrationStatus()});
+  res.json({ok:true,version:"V21.20.2",integrations:getIntegrationStatus()});
 });
 
 // O servidor é a fonte compartilhada dos dados entre dispositivos.
@@ -914,7 +914,7 @@ app.put("/api/public-sites/:id", adminAuth, requirePerm("sites.publish",siteFrom
 });
 app.get("/api/public-status", async (_req,res)=>{
   if(!await requireStorage(res)) return;
-  res.json({ok:true,version:"V21.20.1",persistentStorage:storage.connected,sales:state.sales.length,platforms:state.platforms.length,publishedSites:state.publishedSites.length});
+  res.json({ok:true,version:"V21.20.2",persistentStorage:storage.connected,sales:state.sales.length,platforms:state.platforms.length,publishedSites:state.publishedSites.length});
 });
 
 app.post("/api/demo/:id/event", async (req,res)=>{
@@ -1539,6 +1539,7 @@ app.get("/api/admin/backup/status", adminAuth, requirePerm("backup.manage"), asy
     snapshots: { mode, available, reason, retention: SNAPSHOT_RETENTION },
     meta: { ...backupMeta() },
     counts: stateCounts(state),
+    stateBytes: Buffer.byteLength(snapshotState(), "utf8"),
     warning: "O backup contém usuários (hash de senha), credenciais Mercado Pago criptografadas, leads e dados de clientes. Guarde o arquivo em local seguro, nunca compartilhe, e guarde a senha separada do arquivo.",
   });
 });
@@ -1789,7 +1790,7 @@ app.get("/api/admin/central",adminAuth,requirePerm("central.view"),async(req,res
   if(!await requireStorage(res))return;
   const {central}=centralForRequest(req);
   res.setHeader("Cache-Control","no-store");
-  res.json({ok:true,version:"V21.20.1",auth:{username:req.auth.username,role:req.auth.role,siteIds:req.auth.siteIds??null},...central,note:"Valores calculados dos pedidos, reservas, pagamentos, estoque, publicações e visitas agregadas guardados pelo Radar. Período inclusivo em America/Sao_Paulo."});
+  res.json({ok:true,version:"V21.20.2",auth:{username:req.auth.username,role:req.auth.role,siteIds:req.auth.siteIds??null},...central,note:"Valores calculados dos pedidos, reservas, pagamentos, estoque, publicações e visitas agregadas guardados pelo Radar. Período inclusivo em America/Sao_Paulo."});
 });
 app.get("/api/admin/reports/sales",adminAuth,requirePerm("reports.view",req=>req.query.siteId||null),async(req,res)=>{
   if(!await requireStorage(res))return;
@@ -1797,7 +1798,7 @@ app.get("/api/admin/reports/sales",adminAuth,requirePerm("reports.view",req=>req
   const siteIds=allowedSiteIds(req.auth,siteCatalog(state).map(s=>s.id));
   const report=buildSalesReport(state,{period,siteIds,siteId:req.query.siteId||null});
   res.setHeader("Cache-Control","no-store");
-  res.json({ok:true,version:"V21.20.1",...report});
+  res.json({ok:true,version:"V21.20.2",...report});
 });
 function sendCsv(res,filename,csv){
   res.setHeader("Content-Type","text/csv; charset=utf-8");
@@ -2693,7 +2694,7 @@ function leadsResponse(req) {
   };
   const leads = filterLeads(state.leads || [], filters);
   return {
-    ok: true, version: "V21.20.1", leads,
+    ok: true, version: "V21.20.2", leads,
     summary: leadSummary(state.leads || []),
     statuses: LEAD_STATUSES, priorities: LEAD_PRIORITIES, channels: CONTACT_CHANNELS,
     note: "Análise calculada só dos dados cadastrados/confirmados por você. \"Não informado\" não é prova de ausência. Nenhum contato é automático.",
@@ -3135,5 +3136,25 @@ app.get("/", async (req,res)=>{
 
 // IMPORTANTE: as rotas públicas vêm antes dos arquivos estáticos.
 // Assim /site/ID sempre entrega o shell do Radar, que então consulta /api/site/ID.
+// V21.20.2: robots/sitemap sem expor painel nem API; só sites publicados.
+app.get("/robots.txt", (req,res)=>{
+  const base=(process.env.PUBLIC_BASE_URL||`https://${req.get("host")||""}`).replace(/\/$/,"");
+  res.type("text/plain").send(["User-agent: *","Allow: /site/","Disallow: /api/","Disallow: /admin.html","Disallow: /demo/","",`Sitemap: ${base}/sitemap.xml`,""].join("\n"));
+});
+app.get("/sitemap.xml", async (req,res)=>{
+  await stateReady;
+  const base=(process.env.PUBLIC_BASE_URL||`https://${req.get("host")||""}`).replace(/\/$/,"");
+  const escXml=s=>String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+  const urls=(state.publishedSites||[]).filter(x=>x?.id&&x?.platform).map(x=>`  <url><loc>${escXml(base)}/site/${escXml(encodeURIComponent(String(x.id)))}</loc>${x.updatedAt?`<lastmod>${escXml(String(x.updatedAt).slice(0,10))}</lastmod>`:""}</url>`);
+  res.type("application/xml").send(['<?xml version="1.0" encoding="UTF-8"?>','<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',...urls,"</urlset>",""].join("\n"));
+});
+
 app.use(express.static(ROOT));
-app.listen(PORT,()=>console.log(`Radar backend V21.20.1 em http://localhost:${PORT}`));
+
+// V21.20.2: 404 amigável (API responde JSON claro; página mostra identidade
+// do Radar com caminho de volta, sem vazar detalhe interno).
+app.use((req,res)=>{
+  if(req.path.startsWith("/api/")) return res.status(404).json({ok:false,error:"Endereço não encontrado. Confira o link e tente novamente."});
+  res.status(404).type("html").send('<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Página não encontrada · Radar de Clientes</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#09111c;color:#edf2f8;font:16px/1.55 system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;padding:20px;box-sizing:border-box}main{max-width:440px;text-align:center}h1{font-size:26px;margin:0 0 10px}p{color:#aeb9c8}a{display:inline-block;margin-top:14px;background:#5d70ff;color:#fff;text-decoration:none;font-weight:700;padding:12px 20px;border-radius:11px}</style></head><body><main><h1>Página não encontrada</h1><p>O link pode estar incompleto ou a página não existe mais. Confira o endereço e tente novamente.</p><a href="/">Voltar ao início</a></main></body></html>');
+});
+app.listen(PORT,()=>console.log(`Radar backend V21.20.2 em http://localhost:${PORT}`));

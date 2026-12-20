@@ -1,0 +1,15 @@
+V21.20.2 — ACABAMENTO PROFISSIONAL (cirúrgico, sobre a V21.20.1)
+
+Site gerado: og:type/og:locale/og:image, twitter card, favicon da
+logo/foto, theme-color; alt significativo + lazy nas imagens; rodapé
+discreto com © do negócio; foco visível de teclado.
+Painel: modal de acesso sem cortar em tela estreita; alerta de backup
+nunca baixado/7+ dias na Central; tamanho do estado no status do
+backup com aviso de crescimento; noindex/favicon/theme-color;
+confirmação ao remover item no editor.
+Servidor: /robots.txt e /sitemap.xml (só sites publicados); 404
+amigável (página) e JSON claro (API); health sem host/código cru.
+Docs: README-V21.20.2.txt e OPERACAO-E-VENDA.txt.
+Backup: limite de compatibilidade derivado da versão instalada
+(antes fixo em 20.1, recusaria backup da própria 20.2).
+style.css inalterado. Sem SQL novo. Republicar sites para valer.

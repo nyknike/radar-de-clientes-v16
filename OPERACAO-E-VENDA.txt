@@ -1,0 +1,64 @@
+RADAR — OPERAÇÃO E VENDA (guia do dono)
+
+Este arquivo é o manual de bolso para operar e vender sem prometer o
+que ainda não foi validado. Preço, mensalidade e contrato NÃO estão
+definidos aqui: são decisão do dono junto com o responsável adulto
+pelo recebimento e pelo contrato.
+
+ROTINA SEMANAL DO DONO (10 minutos)
+1. Central → Backup e segurança → baixar o backup criptografado com
+   senha e guardar FORA do Supabase (celular/computador/nuvem sua),
+   com a senha guardada separada do arquivo. A Central avisa se o
+   último download tem 7+ dias ou nunca foi feito.
+2. Conferir os snapshots automáticos (último snapshot ok) e o
+   tamanho do estado; se passar de 20 MB, arquivar pedidos/leads
+   antigos.
+3. Republicar em lote os sites publicados quando sair versão nova
+   (site antigo continua com o HTML antigo até republicar).
+4. Olhar a Central: pedidos, reservas, pagamentos e visitas da
+   semana; responder leads com próximo passo vencido.
+5. Guardar os códigos de recuperação do dono fora do Radar e testar
+   o login do usuário dono de vez em quando. Não desativar o segredo
+   administrativo antes de o login do dono funcionar.
+
+O QUE PODE PROMETER AO CLIENTE (validado)
+- Site/cardápio digital publicado, editável, com pedido pelo
+  WhatsApp, estoque com baixa automática e anti-duplicado.
+- Reservas/agendamento pelo site com remarcação e cancelamento pelo
+  cliente, calendário do dia no painel.
+- Painel do estabelecimento e Central de gerenciamento com
+  relatórios, usuários e permissões.
+- Backup automático diário + backup baixável criptografado.
+
+O QUE NÃO PROMETER AINDA (depende de validação externa)
+- Pix/cartão "funcionando": o Mercado Pago está implementado e
+  testado com simulação, mas nunca foi validado com credencial de
+  teste/real de um restaurante. Só prometer depois do teste em modo
+  teste fechar (Pix aprovado, cartão, recusado/expirado). O dinheiro
+  cai direto na conta Mercado Pago de cada restaurante.
+- Domínio próprio ativo: depende de comprar o domínio, criar o DNS
+  no provedor do cliente e adicionar o domínio no Render. Vender
+  como adicional guiado até o primeiro caso real fechar.
+- Operação sem risco nos planos gratuitos: o Render gratuito pode
+  dormir (primeiro acesso lento) e o Supabase gratuito pode pausar
+  por inatividade. Avisar o cliente ou subir de plano antes de
+  cliente pagante depender disso em horário de venda.
+- Preço/contrato fechados sem o responsável adulto acompanhar
+  recebimento e contrato da venda.
+
+CHECKLIST DE ENTREGA DE UM SITE NOVO AO CLIENTE
+1. Conferir nome, descrição, telefone/WhatsApp, endereço, Instagram
+   e horários REAIS com o cliente (nada inventado).
+2. Itens/serviços com preços confirmados pelo cliente; foto
+   principal e galeria reais quando houver (viram og:image/favicon).
+3. Publicar e abrir o site publicado no celular: rolar até o fim,
+   testar pedido pelo WhatsApp e reserva/agendamento se houver.
+4. Ensinar o cliente a entrar no painel do estabelecimento e trocar
+   a senha; criar usuário dele com o papel certo (não dono).
+5. Se for usar Pix/cartão: conectar a conta Mercado Pago DO
+   RESTAURANTE em modo teste primeiro, fechar o teste, só então
+   produção. Token e segredo nunca passam por chat/WhatsApp.
+6. Se for usar domínio próprio: guiar compra + DNS + Render e só
+   dizer "ativo" depois da verificação de DNS/HTTPS passar.
+7. Baixar um backup depois da entrega e registrar o cliente na
+   Central/leads com próximo passo (suporte/revisão).

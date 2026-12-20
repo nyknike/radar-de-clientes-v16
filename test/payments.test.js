@@ -133,9 +133,9 @@ test("unidade: criptografia, assinatura, status e referência externa", () => {
   assert.deepEqual(parseExternalReference(buildExternalReference("site1", "pedido-1")), { siteId: "site1", orderId: "pedido-1" });
 });
 
-test("health V21.20.1, site sem MP mantém fluxo manual e não cria pagamento", async () => {
+test("health V21.20.2, site sem MP mantém fluxo manual e não cria pagamento", async () => {
   const health = await (await fetch(`${base}/api/health`)).json();
-  assert.equal(health.version, "V21.20.1");
+  assert.equal(health.version, "V21.20.2");
   assert.equal(health.payments.enabled, true);
   assert.equal(health.integrations.payment, "mercadopago-per-site");
   const options = await (await fetch(`${base}/api/public/payment-options?siteId=site2`)).json();
