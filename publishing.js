@@ -21,7 +21,7 @@ import dns from "node:dns/promises";
 import https from "node:https";
 import net from "node:net";
 
-export const GENERATOR_VERSION = "V21.20.6";
+export const GENERATOR_VERSION = "V21.20.7";
 export const DOMAIN_STATUSES = ["pendente", "propagando", "ativo", "erro"];
 export const PUBLISH_TRIGGERS = ["manual", "auto", "batch", "preview", "demo", "cloudflare"];
 
@@ -211,7 +211,7 @@ export function pinnedHttpsCheck({ domain, addresses, timeoutMs = 8000 }) {
       method: "GET",
       servername: domain,
       timeout: timeoutMs,
-      headers: { Host: domain, "User-Agent": "Radar-Domain-Check/V21.20.6", Accept: "text/html" },
+      headers: { Host: domain, "User-Agent": "Radar-Domain-Check/V21.20.7", Accept: "text/html" },
       lookup: (_hostname, _options, callback) => callback(null, address, family),
     }, response => {
       response.resume();

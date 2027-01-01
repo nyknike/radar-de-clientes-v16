@@ -146,7 +146,7 @@ const platform = {
 };
 function seedState() {
   const key = parseCredentialsKey(CREDENTIALS_KEY);
-  const user = (id, username, role, siteIds = null) => ({ id, username, name: username, role, siteIds, active: true, passwordHash: hashPassword(PASSWORD) });
+  const user = (id, username, role, siteIds = null) => ({ id, username, name: username, role, siteAccess: siteIds === null ? "all" : "selected", siteIds, active: true, passwordHash: hashPassword(PASSWORD) });
   return {
     sales: [{ id: "sale1", name: "Cliente Pipeline", platformId: "site1", stage: "find" }],
     platforms: [platform],
@@ -267,7 +267,7 @@ test("HTTP estáticos allowlist: painel/site ok, internos 404 sem login; health 
     const r = await fetch(base + url); assert.equal(r.status, 404, url); await r.text();
   }
   const health = await (await fetch(`${base}/api/health`)).json();
-  assert.equal(health.version, "V21.20.6");
+  assert.equal(health.version, "V21.20.7");
   assert.equal(health.ok, true);
   assert.equal(typeof health.persistentStorage, "boolean");
   assert.equal(health.publishing.publishedSites, 1);
@@ -358,7 +358,7 @@ test("HTTP backup: prévia avisa relacionais/credenciais, restore sem dono recus
   assert.equal(restore.data.code, "restore_no_login_path");
   const exported = await call("POST", "/api/admin/backup/export", { confirmUnencrypted: "SEM SENHA" });
   assert.equal(exported.status, 200);
-  assert.equal(parseBackup(exported.text).payload.radarVersion, "V21.20.6");
+  assert.equal(parseBackup(exported.text).payload.radarVersion, "V21.20.7");
   let marked = null;
   for (let i = 0; i < 20 && !marked; i++) {
     marked = (await call("GET", "/api/admin/backup/status")).data.meta.lastExportAt || null;

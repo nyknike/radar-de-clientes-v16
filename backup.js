@@ -23,7 +23,7 @@
 //   executado: é só JSON validado, sem eval e sem HTML.
 import crypto from "node:crypto";
 
-export const RADAR_VERSION = "V21.20.6";
+export const RADAR_VERSION = "V21.20.7";
 export const BACKUP_FORMAT = "radar-backup";
 export const BACKUP_ENCRYPTED_FORMAT = "radar-backup-encrypted";
 export const BACKUP_FORMAT_VERSION = 2;
@@ -58,7 +58,7 @@ export function snapshotHealth(meta, now = Date.now()) {
     lastExportAt: meta?.lastExportAt || null,
     exportAgeDays: exportAge === null ? null : Math.floor(exportAge / 86400000),
     exportStale: exportAge === null || exportAge > EXPORT_STALE_MS,
-    // V21.20.6: cobertura relacional do último backup/snapshot, sem segredo.
+    // V21.20.7: cobertura relacional do último backup/snapshot, sem segredo.
     lastExportRelationalStatus: typeof meta?.lastExportRelationalStatus === "string" ? meta.lastExportRelationalStatus : null,
     lastSnapshotRelationalStatus: typeof meta?.lastSnapshotRelationalStatus === "string" ? meta.lastSnapshotRelationalStatus : null,
   };
@@ -90,7 +90,7 @@ const COLLECTION_LIMITS = {
   auditLog: 5000,
 };
 const ROLES = ["dono", "gerente", "atendente", "visualizador"];
-// V21.20.6 — Pacote relacional (formato v2): as tabelas autoritativas da
+// V21.20.7 — Pacote relacional (formato v2): as tabelas autoritativas da
 // agenda/estoque que vivem FORA do estado JSON. Sem elas, desastre não
 // reconstruía horários/mesas/reservas. Colunas por allowlist: coluna nova
 // do banco não vaza para o arquivo sem revisão; linha fora do formato é

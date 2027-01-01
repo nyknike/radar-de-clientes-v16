@@ -10,7 +10,7 @@ import {
   relationalChecksum, relationalWarnings, RADAR_VERSION,
 } from "../lib/backup.js";
 
-// V21.20.6 — Backup v2 com agenda relacional. Sem rede externa: Supabase
+// V21.20.7 — Backup v2 com agenda relacional. Sem rede externa: Supabase
 // simulado por mock local (estado, snapshots e as 4 tabelas relacionais).
 const SECRET = "segredo-teste-206";
 const BACKUP_PASSWORD = "senha-backup-206";
@@ -34,7 +34,7 @@ const seedRelational = () => ({
 });
 
 test("unidade v2: pacote relacional, checksum, parcial honesto e v1 compatível", () => {
-  assert.equal(RADAR_VERSION, "V21.20.6");
+  assert.equal(RADAR_VERSION, "V21.20.7");
   const payload = buildBackupPayload(seedState(), { relational: { status: "complete", capturedAt: "2027-01-01T12:00:00.000Z", tables: seedRelational(), errors: {} } });
   assert.equal(payload.formatVersion, 2);
   assert.equal(payload.counts.relational.radar_reservations, 1);
@@ -189,7 +189,7 @@ test("HTTP: exportar v2 completo, apagar agenda/estado e restaurar de volta", as
     assert.equal(status.data.meta.lastExportRelationalStatus, "complete");
     assert.equal(status.data.meta.lastRestoreRelationalStatus, "complete");
     const health = await (await fetch(`${srv.url}/api/health`)).json();
-    assert.equal(health.version, "V21.20.6");
+    assert.equal(health.version, "V21.20.7");
     assert.equal(health.backup.lastExportRelationalStatus, "complete");
   } finally { mock.server.close(); }
 });

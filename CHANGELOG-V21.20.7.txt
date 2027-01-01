@@ -1,0 +1,17 @@
+V21.20.7 — SEGURANÇA: ACESSO POR SITE NEGADO POR PADRÃO + TOKEN DE APROVAÇÃO (local, aguardando o "sobe")
+
+- lib/auth.js (+ cópia raiz): siteAccessOf/normalizeSiteAccess; can() e
+  allowedSiteIds() negam papel não-dono sem associação explícita
+  (siteAccess "all" ou lista selected). Dono mantém todos os sites.
+- server.js: recorte do /api/state e escrita pelo mesmo critério; criação/
+  edição de usuário grava siteAccess; demo/register gera token de aprovação
+  de uso único (14 dias, só hash guardado, reenvio invalida o anterior);
+  demo/:id/event approved exige o token (403 genérico sem ele); hash do
+  token fora do /api/state.
+- app.js: link de demonstração enviado leva ?aprovacao=<token>; barra de
+  aprovação envia o token; Central mostra "nenhum site associado" e cria
+  usuário com siteAccess explícito.
+- test/seguranca-v21207.test.js novo; testes antigos ajustados onde o
+  acesso amplo era intencional (associação explícita "all").
+- Sem SQL novo. supabase-v21.20.6.sql segue pendente de aprovação separada.
+- style.css idêntico ao da V21.20.6; preços e backup v2 preservados.

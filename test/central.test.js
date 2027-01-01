@@ -46,7 +46,8 @@ test("matriz de permissões: papéis, escopo por site e ação global", () => {
   assert.equal(can({ role: "gerente", siteIds: ["site1"] }, "leads.view"), false, "lead não tem recorte por site");
   assert.equal(can({ role: "atendente", siteIds: ["site1"] }, "orders.manage", "site1"), true);
   assert.equal(can({ role: "atendente", siteIds: null }, "reports.export"), false);
-  assert.equal(can({ role: "visualizador", siteIds: null }, "orders.view"), true);
+  assert.equal(can({ role: "visualizador", siteIds: null }, "orders.view"), false, "V21.20.7: sem associação explícita, nenhum site");
+  assert.equal(can({ role: "visualizador", siteAccess: "all" }, "orders.view"), true);
   assert.equal(can({ role: "visualizador", siteIds: null }, "orders.manage"), false);
   assert.equal(can({ role: "dono", siteIds: null }, "users.manage"), true);
   assert.equal(can(null, "central.view"), false);
@@ -191,16 +192,16 @@ async function login(username, password = PASSWORD, baseUrl = base) {
 }
 const users = {};
 async function createUser(username, role, siteIds = null) {
-  const r = await call("POST", "/api/admin/users", { username, name: username, role, siteIds, password: PASSWORD });
+  const r = await call("POST", "/api/admin/users", { username, name: username, role, siteAccess: siteIds === null ? "all" : "selected", siteIds, password: PASSWORD });
   assert.equal(r.status, 201, JSON.stringify(r.data));
   assert.equal(r.data.user.passwordHash, undefined);
   users[username] = r.data.user;
   return r.data.user;
 }
 
-test("HTTP: health V21.20.6, central exige login e segredo atual vale como dono", async () => {
+test("HTTP: health V21.20.7, central exige login e segredo atual vale como dono", async () => {
   const health = await (await fetch(`${base}/api/health`)).json();
-  assert.equal(health.version, "V21.20.6");
+  assert.equal(health.version, "V21.20.7");
   const denied = await call("GET", "/api/admin/central", undefined, { "Content-Type": "application/json" });
   assert.equal(denied.status, 401);
   const central = await call("GET", "/api/admin/central?from=2026-12-01&to=2026-12-31");

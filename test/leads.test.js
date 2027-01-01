@@ -248,9 +248,9 @@ async function call(method, url, body, headers = admin) {
   return { status: r.status, data: await r.json().catch(() => ({})) };
 }
 
-test("HTTP: health V21.20.6 com leads, rotas protegidas e cadastro com duplicado 409", async () => {
+test("HTTP: health V21.20.7 com leads, rotas protegidas e cadastro com duplicado 409", async () => {
   const health = await (await fetch(`${base}/api/health`)).json();
-  assert.equal(health.version, "V21.20.6");
+  assert.equal(health.version, "V21.20.7");
   assert.equal(health.leads.total, 0);
   const denied = await call("GET", "/api/admin/leads", undefined, { "Content-Type": "application/json" });
   assert.equal(denied.status, 401);

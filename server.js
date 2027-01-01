@@ -44,7 +44,7 @@ const { normalizeBookingSettings, bookingWindowCheck, validateReservationPeople,
 const leadsModule = await importWithRootFallback("./lib/leads.js", "./leads.js", "do Radar comercial (leads)");
 const { LEAD_STATUSES, LEAD_PRIORITIES, CONTACT_CHANNELS, normalizeLead, findDuplicateLead, importLeads, analyzeLead, enrichLead, filterLeads, leadSummary, validateContact, applyContact, applyStatusChange, leadToSiteDraft, buildLeadAiData, sanitizeAiLeadSummary } = leadsModule;
 const authModule = await importWithRootFallback("./lib/auth.js", "./auth.js", "de usuários e permissões");
-const { ROLES, ROLE_LABELS, ACTIONS, PERMISSIONS, can, allowedSiteIds, hashPassword, verifyPassword, verifyPasswordOrDummy, passwordPolicyError, normalizeUsername, normalizeSiteIds, publicUser, newSessionToken, sessionTokenHash, sessionIsValid, createLoginThrottle, timingSafeStringEqual, generateRecoveryCodes, recoveryCodeHash, recoveryCodeMatches } = authModule;
+const { ROLES, ROLE_LABELS, ACTIONS, PERMISSIONS, can, allowedSiteIds, hashPassword, verifyPassword, verifyPasswordOrDummy, passwordPolicyError, normalizeUsername, normalizeSiteIds, normalizeSiteAccess, siteAccessOf, publicUser, newSessionToken, sessionTokenHash, sessionIsValid, createLoginThrottle, timingSafeStringEqual, generateRecoveryCodes, recoveryCodeHash, recoveryCodeMatches } = authModule;
 const backupModule = await importWithRootFallback("./lib/backup.js", "./backup.js", "de backup e restauração");
 const { RADAR_VERSION, SNAPSHOT_RETENTION, BackupError, buildBackupPayload, encryptBackupPayload, parseBackup, backupSummary, stateCounts, stateChecksum, snapshotHealth, RELATIONAL_TABLES, normalizeRelational, relationalChecksum, relationalSummary, relationalWarnings } = backupModule;
 const { securityHeaders } = await importWithRootFallback("./lib/security.js", "./security.js", "de headers de segurança");
@@ -352,7 +352,7 @@ function publicState() {
   const paymentConfigs = {};
   for (const [siteId, record] of Object.entries(state.paymentConfigs || {})) paymentConfigs[siteId] = publicPaymentConfig(siteId, record);
   const { users, sessions, auditLog, siteVisits, authSettings, backupMeta, ...rest } = state;
-  return { ...rest, platforms: state.platforms.map(sanitizePlatform), publishedSites: state.publishedSites.map(x => x?.platform ? { ...x, platform: sanitizePlatform(x.platform) } : x), paymentConfigs };
+  return { ...rest, sales: (state.sales||[]).map(({demoApprovalTokenHash, ...sale})=>sale), platforms: state.platforms.map(sanitizePlatform), publishedSites: state.publishedSites.map(x => x?.platform ? { ...x, platform: sanitizePlatform(x.platform) } : x), paymentConfigs };
 }
 function paymentConfigForSite(siteId) { return state.paymentConfigs?.[String(siteId)] || null; }
 function paymentEnabledForSite(siteId) {
@@ -745,13 +745,13 @@ app.get("/api/health", async (_req,res)=>{
   await stateReady;
   triggerSnapshotCheckOnRequest(); // V21.20.4: catch-up em segundo plano, sem travar o health
   if(isProduction && !storage.connected && Date.now()-lastRemoteAttemptAt>20000) await loadRemoteState();
-  res.status(200).json({ok:true,version:"V21.20.6",persistentStorage:storage.connected,storage:{configured:storage.configured,connected:storage.connected,error:storage.connected?null:storage.error,checkedAt:storage.checkedAt},integrations:cfg,payments:{enabled:credentialsKeyConfigured(),encryptionConfigured:credentialsKeyConfigured(),connectedSites:Object.keys(state.paymentConfigs||{}).length},publishing:{generatorVersion:GENERATOR_VERSION,cloudflareConfigured:Boolean(process.env.CLOUDFLARE_API_TOKEN&&process.env.CLOUDFLARE_ACCOUNT_ID),publishedSites:state.publishedSites.length,customDomains:domainEntries().length,domainsActive:Object.values(state.publishing||{}).filter(x=>x?.customDomain&&x?.domainStatus==="ativo").length,autoRepublishSites:Object.values(state.publishing||{}).filter(x=>x?.autoRepublish===true).length},domainsAuto:{configured:registrarConfig().configured,provider:registrarConfig().provider,provisioned:Object.values(state.publishing||{}).filter(x=>x?.domainAutomation?.domain).length,expiringSoon:Object.values(state.publishing||{}).filter(x=>expiryAlert(x?.domainAutomation?.expiresAt)).length},leads:{total:(state.leads||[]).length},backup:{snapshotsMode:snapshotMode(),snapshotsAvailable:snapshotMode()==="local"?true:snapshotTableState.available,lastSnapshotStatus:state.backupMeta?.lastSnapshotStatus||null,...snapshotHealth(state.backupMeta)}});
+  res.status(200).json({ok:true,version:"V21.20.7",persistentStorage:storage.connected,storage:{configured:storage.configured,connected:storage.connected,error:storage.connected?null:storage.error,checkedAt:storage.checkedAt},integrations:cfg,payments:{enabled:credentialsKeyConfigured(),encryptionConfigured:credentialsKeyConfigured(),connectedSites:Object.keys(state.paymentConfigs||{}).length},publishing:{generatorVersion:GENERATOR_VERSION,cloudflareConfigured:Boolean(process.env.CLOUDFLARE_API_TOKEN&&process.env.CLOUDFLARE_ACCOUNT_ID),publishedSites:state.publishedSites.length,customDomains:domainEntries().length,domainsActive:Object.values(state.publishing||{}).filter(x=>x?.customDomain&&x?.domainStatus==="ativo").length,autoRepublishSites:Object.values(state.publishing||{}).filter(x=>x?.autoRepublish===true).length},domainsAuto:{configured:registrarConfig().configured,provider:registrarConfig().provider,provisioned:Object.values(state.publishing||{}).filter(x=>x?.domainAutomation?.domain).length,expiringSoon:Object.values(state.publishing||{}).filter(x=>expiryAlert(x?.domainAutomation?.expiresAt)).length},leads:{total:(state.leads||[]).length},backup:{snapshotsMode:snapshotMode(),snapshotsAvailable:snapshotMode()==="local"?true:snapshotTableState.available,lastSnapshotStatus:state.backupMeta?.lastSnapshotStatus||null,...snapshotHealth(state.backupMeta)}});
 });
 
 // Status público mostra apenas se variáveis existem; nunca devolve valores secretos.
 app.get("/api/integrations/status", (_req,res)=>{
   res.setHeader("Cache-Control", "no-store");
-  res.json({ok:true,version:"V21.20.6",integrations:getIntegrationStatus()});
+  res.json({ok:true,version:"V21.20.7",integrations:getIntegrationStatus()});
 });
 
 // O servidor é a fonte compartilhada dos dados entre dispositivos.
@@ -761,8 +761,8 @@ app.get("/api/state", adminAuth, requirePerm("sites.view"), async (req,res)=>{
   const full=publicState();
   // V21.20.0: usuário limitado a sites só recebe os dados dos sites dele;
   // leads e dados auxiliares só vão para quem tem acesso global.
-  if(req.auth.role!=="dono"&&req.auth.siteIds!==null&&req.auth.siteIds!==undefined){
-    const allowed=new Set(req.auth.siteIds.map(String));
+  if(siteAccessOf(req.auth)!=="all"){
+    const allowed=new Set((req.auth.siteIds||[]).map(String));
     const bySite=rows=>(rows||[]).filter(x=>allowed.has(String(x.siteId??x.site_id??"")));
     const pick=obj=>Object.fromEntries(Object.entries(obj||{}).filter(([id])=>allowed.has(String(id))));
     full.platforms=full.platforms.filter(x=>allowed.has(String(x.id)));
@@ -806,7 +806,7 @@ app.put("/api/state", adminAuth, requirePerm("sites.edit"), async (req,res)=>{
   // V21.20.0: salvar o estado respeita papel e sites permitidos. Usuário
   // limitado só altera os sites dele (merge); pipeline comercial (sales) e
   // dados auxiliares exigem acesso global de gerente/dono.
-  const restricted=req.auth.role!=="dono"&&req.auth.siteIds!==null&&req.auth.siteIds!==undefined;
+  const restricted=siteAccessOf(req.auth)!=="all";
   if(body.sales!==undefined&&JSON.stringify(body.sales)!==JSON.stringify(state.sales)&&!can(req.auth,"leads.manage")){
     return res.status(403).json({ok:false,error:"Seu usuário não tem permissão para alterar o pipeline comercial.",permission:"leads.manage"});
   }
@@ -814,7 +814,7 @@ app.put("/api/state", adminAuth, requirePerm("sites.edit"), async (req,res)=>{
     return res.status(403).json({ok:false,error:"Seu usuário não tem permissão para alterar os dados auxiliares do painel.",permission:"sites.edit"});
   }
   if(restricted&&body.platforms!==undefined){
-    const allowed=new Set(req.auth.siteIds.map(String));
+    const allowed=new Set((req.auth.siteIds||[]).map(String));
     const outside=(body.platforms||[]).filter(x=>!allowed.has(String(x?.id)));
     const currentOutside=state.platforms.filter(x=>!allowed.has(String(x.id)));
     if(JSON.stringify(outside.map(sanitizePlatform))!==JSON.stringify(currentOutside.map(sanitizePlatform))){
@@ -901,7 +901,15 @@ app.post("/api/demo/register", adminAuth, requirePerm("sites.publish",req=>req.b
     if(existingSiteId&&String(existingSiteId)!==id) return res.status(409).json({ok:false,error:"Esta demonstração já pertence a outro site. Nada foi alterado."});
     const previousSnapshot=snapshotState(), previousPlatforms=JSON.parse(JSON.stringify(state.platforms));
     const savedAt=new Date().toISOString();
-    const cleanSale={...sale,platformId:id,businessId:id,updatedAt:savedAt};
+    // V21.20.7: aprovação exige token separado (uso único, 14 dias), só o
+    // hash fica guardado. Cada envio gera um novo e invalida o anterior;
+    // o link público do site, sozinho, não aprova mais nada.
+    const {demoApprovalTokenHash:_dropHash,demoApprovalExpiresAt:_dropExp,demoApprovalUsedAt:_dropUsed,...saleInput}=sale;
+    const approvalToken=crypto.randomBytes(32).toString("base64url");
+    const cleanSale={...saleInput,platformId:id,businessId:id,updatedAt:savedAt,
+      demoApprovalTokenHash:crypto.createHash("sha256").update(approvalToken).digest("hex"),
+      demoApprovalExpiresAt:new Date(Date.now()+14*24*60*60*1000).toISOString(),
+      demoApprovalUsedAt:null};
     const cleanPlatform={...sanitizePlatform(platform),updatedAt:platform.updatedAt||savedAt};
     const sales=[...state.sales];
     const saleIndex=sales.findIndex(x=>String(x.id)===String(cleanSale.id));
@@ -921,7 +929,7 @@ app.post("/api/demo/register", adminAuth, requirePerm("sites.publish",req=>req.b
     }
     mirrorInventoryMovements(movements);
     res.setHeader("Cache-Control","no-store");
-    res.json({ok:true,id,url:`/site/${encodeURIComponent(id)}`,savedAt,verified:{sale:true,platform:true,publicHtml:true}});
+    res.json({ok:true,id,url:`/site/${encodeURIComponent(id)}`,approvalToken,approvalExpiresAt:cleanSale.demoApprovalExpiresAt,savedAt,verified:{sale:true,platform:true,publicHtml:true}});
   });
 });
 app.put("/api/public-sites/:id", adminAuth, requirePerm("sites.publish",siteFromParam), async (req,res)=>{
@@ -951,7 +959,7 @@ app.put("/api/public-sites/:id", adminAuth, requirePerm("sites.publish",siteFrom
 });
 app.get("/api/public-status", async (_req,res)=>{
   if(!await requireStorage(res)) return;
-  res.json({ok:true,version:"V21.20.6",persistentStorage:storage.connected,sales:state.sales.length,platforms:state.platforms.length,publishedSites:state.publishedSites.length});
+  res.json({ok:true,version:"V21.20.7",persistentStorage:storage.connected,sales:state.sales.length,platforms:state.platforms.length,publishedSites:state.publishedSites.length});
 });
 
 app.post("/api/demo/:id/event", async (req,res)=>{
@@ -963,9 +971,22 @@ app.post("/api/demo/:id/event", async (req,res)=>{
   if(!sale) return res.status(404).json({ok:false,error:"Demonstração não encontrada."});
   const event=String(req.body?.event||"");
   if(!["viewed","approved"].includes(event)) return res.status(400).json({ok:false,error:"Evento inválido."});
+  if(event==="approved"){
+    // V21.20.7: ID completo não basta. Token de aprovação de uso único,
+    // dentro da validade, comparado por hash em tempo constante. Negativa
+    // genérica, sem dizer se o token existe/expirou/foi usado.
+    const token=String(req.body?.approvalToken||"");
+    const hash=token?crypto.createHash("sha256").update(token).digest("hex"):"";
+    const stored=String(sale.demoApprovalTokenHash||"");
+    const valid=Boolean(stored&&hash&&stored.length===hash.length&&crypto.timingSafeEqual(Buffer.from(stored),Buffer.from(hash))
+      &&!sale.demoApprovalUsedAt&&sale.demoApprovalExpiresAt&&Date.parse(sale.demoApprovalExpiresAt)>Date.now()
+      &&!sale.approvedAt);
+    if(!valid) return res.status(403).json({ok:false,error:"Link de aprovação inválido ou expirado. Peça um novo link de demonstração."});
+    sale.demoApprovalUsedAt=new Date().toISOString();
+  }
   state.events.push({id:crypto.randomUUID(),saleId:sale.id,event,at:new Date().toISOString()});
   if(event==="viewed") { sale.demoViewedAt=sale.demoViewedAt||new Date().toISOString(); if(["demo","preview"].includes(sale.stage)) sale.stage="preview"; }
-  if(event==="approved") { sale.approvedAt=new Date().toISOString(); sale.stage="approved"; sale.approvalSource="public-demo"; }
+  if(event==="approved") { sale.approvedAt=new Date().toISOString(); sale.stage="approved"; sale.approvalSource="public-demo-token"; }
   sale.updatedAt=new Date().toISOString();
   if(!await persistState()) return res.status(500).json({ok:false,error:"Não foi possível registrar o evento no armazenamento persistente."});
   res.json({ok:true,event,sale:{id:sale.id,name:sale.name,stage:sale.stage,demoViewedAt:sale.demoViewedAt||null,approvedAt:sale.approvedAt||null,updatedAt:sale.updatedAt}});
@@ -1030,7 +1051,7 @@ function clearSessionCookies(res,req){
 }
 function userById(id){return (state.users||[]).find(u=>String(u.id)===String(id))||null;}
 function userByUsername(username){return (state.users||[]).find(u=>u.username===username)||null;}
-function authFromUser(user){return {kind:"user",userId:user.id,username:user.username,name:user.name||"",role:user.role,siteIds:user.siteIds===undefined?null:user.siteIds};}
+function authFromUser(user){const access=siteAccessOf(user);return {kind:"user",userId:user.id,username:user.username,name:user.name||"",role:user.role,siteAccess:access,siteIds:access==="all"?null:(Array.isArray(user.siteIds)?user.siteIds:[])};}
 function authenticate(req){
   const token=cookieValue(req,USER_SESSION_COOKIE);
   if(token){
@@ -1042,10 +1063,10 @@ function authenticate(req){
     }
   }
   if(legacySecretEnabled()){
-    if(validAdminSession(req))return {kind:"legacy",userId:null,username:"dono (segredo administrativo)",name:"Dono",role:"dono",siteIds:null};
+    if(validAdminSession(req))return {kind:"legacy",userId:null,username:"dono (segredo administrativo)",name:"Dono",role:"dono",siteAccess:"all",siteIds:null};
     const expected=process.env.ADMIN_PANEL_SECRET;
     const supplied=String(req.get("authorization")||"").replace(/^Bearer\s+/i,"");
-    if(expected&&supplied&&timingSafeStringEqual(supplied,expected))return {kind:"legacy",userId:null,username:"dono (segredo administrativo)",name:"Dono",role:"dono",siteIds:null};
+    if(expected&&supplied&&timingSafeStringEqual(supplied,expected))return {kind:"legacy",userId:null,username:"dono (segredo administrativo)",name:"Dono",role:"dono",siteAccess:"all",siteIds:null};
   }
   return null;
 }
@@ -1098,7 +1119,7 @@ async function handleLogin(req,res){
     const passwordOk=verifyPasswordOrDummy(password,user?.passwordHash||null);
     if(!user||user.active===false||!passwordOk){
       loginThrottle.recordFailure(key);
-      req.auth={kind:"user",userId:null,username,role:null,siteIds:null};
+      req.auth={kind:"user",userId:null,username,role:null,siteAccess:"none",siteIds:[]};
       recordAudit(req,"auth.login.failed",{detail:"Usuário ou senha incorretos, ou usuário desativado."});
       await persistState();
       return res.status(401).json({ok:false,error:"Usuário ou senha incorretos."});
@@ -1117,7 +1138,7 @@ async function handleLogin(req,res){
     }
     setSessionCookie(res,req,USER_SESSION_COOKIE,token,USER_SESSION_TTL);
     res.setHeader("Cache-Control","no-store");
-    return res.json({ok:true,auth:{username:user.username,name:user.name||"",role:user.role,siteIds:user.siteIds??null},expiresAt:new Date(now+USER_SESSION_TTL).toISOString()});
+    return res.json({ok:true,auth:{username:user.username,name:user.name||"",role:user.role,siteAccess:siteAccessOf(user),siteIds:siteAccessOf(user)==="all"?null:(user.siteIds||[])},expiresAt:new Date(now+USER_SESSION_TTL).toISOString()});
   }
   // Login pelo segredo administrativo (dono), como nas versões anteriores.
   const expected=process.env.ADMIN_PANEL_SECRET;
@@ -1125,19 +1146,19 @@ async function handleLogin(req,res){
   if(!expected)return res.status(503).json({ok:false,error:"Configure ADMIN_PANEL_SECRET no Render ou entre com um usuário cadastrado."});
   if(!secret||!timingSafeStringEqual(secret,expected)){
     loginThrottle.recordFailure(key);
-    req.auth={kind:"legacy",userId:null,username:"dono (segredo administrativo)",role:null,siteIds:null};
+    req.auth={kind:"legacy",userId:null,username:"dono (segredo administrativo)",role:null,siteAccess:"none",siteIds:[]};
     recordAudit(req,"auth.login.failed",{detail:"Segredo administrativo incorreto."});
     await persistState();
     return res.status(401).json({ok:false,error:"Senha administrativa incorreta."});
   }
   loginThrottle.recordSuccess(key);
-  req.auth={kind:"legacy",userId:null,username:"dono (segredo administrativo)",name:"Dono",role:"dono",siteIds:null};
+  req.auth={kind:"legacy",userId:null,username:"dono (segredo administrativo)",name:"Dono",role:"dono",siteAccess:"all",siteIds:null};
   recordAudit(req,"auth.login",{detail:"Entrada pelo segredo administrativo (dono)."});
   await persistState();
   const exp=Date.now()+ADMIN_SESSION_TTL,nonce=crypto.randomBytes(18).toString("base64url");
   setSessionCookie(res,req,ADMIN_SESSION_COOKIE,signAdminSession(exp,nonce),ADMIN_SESSION_TTL);
   res.setHeader("Cache-Control","no-store");
-  return res.json({ok:true,auth:{username:req.auth.username,role:"dono",siteIds:null},expiresAt:new Date(exp).toISOString()});
+  return res.json({ok:true,auth:{username:req.auth.username,role:"dono",siteAccess:"all",siteIds:null},expiresAt:new Date(exp).toISOString()});
 }
 app.post("/api/admin/session",handleLogin);
 app.post("/api/auth/login",handleLogin);
@@ -1163,7 +1184,7 @@ app.delete("/api/admin/session",handleLogout);
 app.post("/api/auth/logout",handleLogout);
 app.get("/api/auth/me",adminAuth,(req,res)=>{
   res.setHeader("Cache-Control","no-store");
-  res.json({ok:true,auth:{kind:req.auth.kind,username:req.auth.username,name:req.auth.name||"",role:req.auth.role,siteIds:req.auth.siteIds??null},permissions:PERMISSIONS[req.auth.role]||[],legacySecretEnabled:legacySecretEnabled(),usersConfigured:(state.users||[]).length>0});
+  res.json({ok:true,auth:{kind:req.auth.kind,username:req.auth.username,name:req.auth.name||"",role:req.auth.role,siteAccess:siteAccessOf(req.auth),siteIds:siteAccessOf(req.auth)==="all"?null:(req.auth.siteIds||[])},permissions:PERMISSIONS[req.auth.role]||[],legacySecretEnabled:legacySecretEnabled(),usersConfigured:(state.users||[]).length>0});
 });
 const changePasswordThrottle=createLoginThrottle({maxAttempts:5,lockMs:15*60*1000,windowMs:15*60*1000});
 app.post("/api/auth/change-password",adminAuth,async(req,res)=>{
@@ -1206,16 +1227,17 @@ app.post("/api/admin/users",adminAuth,requirePerm("users.manage"),async(req,res)
   if(userByUsername(username))return res.status(409).json({ok:false,error:"Já existe um usuário com esse nome/e-mail."});
   const role=String(req.body?.role||"");
   if(!ROLES.includes(role))return res.status(400).json({ok:false,error:"Papel inválido. Use dono, gerente, atendente ou visualizador."});
-  const siteIds=role==="dono"?null:normalizeSiteIds(req.body?.siteIds===undefined?null:req.body.siteIds);
-  if(siteIds===undefined)return res.status(400).json({ok:false,error:"siteIds precisa ser null (todos os sites) ou uma lista de IDs de sites."});
+  const access=normalizeSiteAccess(role,req.body||{});
+  if(!access)return res.status(400).json({ok:false,error:"Associação de sites inválida: use siteAccess \"all\" (todos, explícito), \"selected\" com siteIds, ou \"none\". Sem associação, o usuário não acessa nenhum site."});
+  const {siteAccess,siteIds}=access;
   const policyError=passwordPolicyError(req.body?.password,username);
   if(policyError)return res.status(400).json({ok:false,error:policyError});
   await withOrderMutation(async()=>{
     const previousSnapshot=snapshotState();
     const now=new Date().toISOString();
-    const user={id:crypto.randomUUID(),username,name:cleanText(req.body?.name,120),role,siteIds,active:true,passwordHash:hashPassword(String(req.body.password)),passwordChangedAt:now,createdAt:now,updatedAt:now,lastLoginAt:null};
+    const user={id:crypto.randomUUID(),username,name:cleanText(req.body?.name,120),role,siteAccess,siteIds,active:true,passwordHash:hashPassword(String(req.body.password)),passwordChangedAt:now,createdAt:now,updatedAt:now,lastLoginAt:null};
     state.users=[...(state.users||[]),user];
-    recordAudit(req,"users.create",{detail:`Usuário ${username} criado com papel ${role}${siteIds===null?" (todos os sites)":` limitado a ${siteIds.length} site(s)`}.`});
+    recordAudit(req,"users.create",{detail:`Usuário ${username} criado com papel ${role}${siteAccess==="all"?" (todos os sites)":siteAccess==="selected"?` limitado a ${siteIds.length} site(s)`:" (nenhum site associado)"}.`});
     if(!await persistState()){restoreState(previousSnapshot);return res.status(500).json({ok:false,error:"Não foi possível salvar o usuário."});}
     res.status(201).json({ok:true,user:publicUser(user)});
   });
@@ -1232,18 +1254,18 @@ app.patch("/api/admin/users/:id",adminAuth,requirePerm("users.manage"),async(req
     const losesOwner=user.role==="dono"&&user.active!==false&&(nextRole!=="dono"||!nextActive);
     if(losesOwner&&activeOwners().length<=1)return res.status(409).json({ok:false,error:"Este é o único dono ativo. Crie outro dono antes de rebaixar ou desativar este usuário."});
     if(!nextActive&&req.auth.userId&&String(req.auth.userId)===String(user.id))return res.status(409).json({ok:false,error:"Você não pode desativar o próprio usuário."});
-    let nextSiteIds=user.siteIds??null;
-    if(nextRole==="dono")nextSiteIds=null;
-    else if(body.siteIds!==undefined){
-      nextSiteIds=normalizeSiteIds(body.siteIds);
-      if(nextSiteIds===undefined)return res.status(400).json({ok:false,error:"siteIds precisa ser null (todos os sites) ou uma lista de IDs de sites."});
+    let nextAccess=normalizeSiteAccess(nextRole,{siteAccess:user.siteAccess,siteIds:user.siteIds});
+    if(nextRole!=="dono"&&(body.siteAccess!==undefined||body.siteIds!==undefined)){
+      nextAccess=normalizeSiteAccess(nextRole,body);
+      if(!nextAccess)return res.status(400).json({ok:false,error:"Associação de sites inválida: use siteAccess \"all\", \"selected\" com siteIds, ou \"none\"."});
     }
+    const nextSiteIds=nextAccess.siteIds;
     const previousSnapshot=snapshotState();
     if(body.name!==undefined)user.name=cleanText(body.name,120);
-    user.role=nextRole;user.siteIds=nextSiteIds;user.active=nextActive;
+    user.role=nextRole;user.siteAccess=nextAccess.siteAccess;user.siteIds=nextSiteIds;user.active=nextActive;
     user.updatedAt=new Date().toISOString();
     if(!nextActive)revokeUserSessions(user.id);
-    recordAudit(req,"users.update",{detail:`Usuário ${user.username}: papel ${nextRole}, ${nextActive?"ativo":"desativado"}${nextSiteIds===null?", todos os sites":`, ${nextSiteIds.length} site(s)`}.`});
+    recordAudit(req,"users.update",{detail:`Usuário ${user.username}: papel ${nextRole}, ${nextActive?"ativo":"desativado"}${nextAccess.siteAccess==="all"?", todos os sites":nextAccess.siteAccess==="selected"?`, ${nextSiteIds.length} site(s)`:", nenhum site"}.`});
     if(!await persistState()){restoreState(previousSnapshot);return res.status(500).json({ok:false,error:"Não foi possível salvar o usuário."});}
     res.json({ok:true,user:publicUser(user)});
   });
@@ -2055,7 +2077,7 @@ app.get("/api/admin/central",adminAuth,requirePerm("central.view"),async(req,res
   if(!await requireStorage(res))return;
   const {central}=centralForRequest(req);
   res.setHeader("Cache-Control","no-store");
-  res.json({ok:true,version:"V21.20.6",auth:{username:req.auth.username,role:req.auth.role,siteIds:req.auth.siteIds??null},...central,note:"Valores calculados dos pedidos, reservas, pagamentos, estoque, publicações e visitas agregadas guardados pelo Radar. Período inclusivo em America/Sao_Paulo."});
+  res.json({ok:true,version:"V21.20.7",auth:{username:req.auth.username,role:req.auth.role,siteAccess:siteAccessOf(req.auth),siteIds:siteAccessOf(req.auth)==="all"?null:(req.auth.siteIds||[])},...central,note:"Valores calculados dos pedidos, reservas, pagamentos, estoque, publicações e visitas agregadas guardados pelo Radar. Período inclusivo em America/Sao_Paulo."});
 });
 app.get("/api/admin/reports/sales",adminAuth,requirePerm("reports.view",req=>req.query.siteId||null),async(req,res)=>{
   if(!await requireStorage(res))return;
@@ -2063,7 +2085,7 @@ app.get("/api/admin/reports/sales",adminAuth,requirePerm("reports.view",req=>req
   const siteIds=allowedSiteIds(req.auth,siteCatalog(state).map(s=>s.id));
   const report=buildSalesReport(state,{period,siteIds,siteId:req.query.siteId||null});
   res.setHeader("Cache-Control","no-store");
-  res.json({ok:true,version:"V21.20.6",...report});
+  res.json({ok:true,version:"V21.20.7",...report});
 });
 function sendCsv(res,filename,csv){
   res.setHeader("Content-Type","text/csv; charset=utf-8");
@@ -2997,7 +3019,7 @@ function leadsResponse(req) {
   };
   const leads = filterLeads(state.leads || [], filters);
   return {
-    ok: true, version: "V21.20.6", leads,
+    ok: true, version: "V21.20.7", leads,
     summary: leadSummary(state.leads || []),
     statuses: LEAD_STATUSES, priorities: LEAD_PRIORITIES, channels: CONTACT_CHANNELS,
     note: "Análise calculada só dos dados cadastrados/confirmados por você. \"Não informado\" não é prova de ausência. Nenhum contato é automático.",
@@ -3637,4 +3659,4 @@ app.use((req,res)=>{
   if(req.path.startsWith("/api/")) return res.status(404).json({ok:false,error:"Endereço não encontrado. Confira o link e tente novamente."});
   res.status(404).type("html").send('<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Página não encontrada · Radar de Clientes</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#09111c;color:#edf2f8;font:16px/1.55 system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;padding:20px;box-sizing:border-box}main{max-width:440px;text-align:center}h1{font-size:26px;margin:0 0 10px}p{color:#aeb9c8}a{display:inline-block;margin-top:14px;background:#5d70ff;color:#fff;text-decoration:none;font-weight:700;padding:12px 20px;border-radius:11px}</style></head><body><main><h1>Página não encontrada</h1><p>O link pode estar incompleto ou a página não existe mais. Confira o endereço e tente novamente.</p><a href="/">Voltar ao início</a></main></body></html>');
 });
-app.listen(PORT,()=>console.log(`Radar backend V21.20.6 em http://localhost:${PORT}`));
+app.listen(PORT,()=>console.log(`Radar backend V21.20.7 em http://localhost:${PORT}`));

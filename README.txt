@@ -1,4 +1,10 @@
-RADAR DE CLIENTES — V21.20.6
+RADAR DE CLIENTES — V21.20.7 (local, aguardando o "sobe")
+
+Decisões finais de segurança: acesso por site negado por padrão (sem
+associação explícita, usuário não-dono não vê nenhum restaurante) e
+aprovação de demonstração só com token separado de uso único (14 dias).
+Consulte README-V21.20.7.txt. Backup v2, design e preços preservados;
+SQL supabase-v21.20.6.sql continua pendente de aprovação separada.
 
 Correções seguras da Operação de Validação da V21.20.4, sem mudar o
 design (style.css idêntico): arquivos internos fora do alcance público,

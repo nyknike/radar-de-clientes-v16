@@ -186,9 +186,9 @@ async function call(method, url, body, headers = admin) {
   return { status: r.status, data: await r.json().catch(() => ({})) };
 }
 
-test("HTTP: health V21.20.6 com resumo do domínio automático sem segredo", async () => {
+test("HTTP: health V21.20.7 com resumo do domínio automático sem segredo", async () => {
   const health = await (await fetch(`${base}/api/health`)).json();
-  assert.equal(health.version, "V21.20.6");
+  assert.equal(health.version, "V21.20.7");
   assert.equal(health.domainsAuto.configured, true);
   assert.equal(health.domainsAuto.provider, "cloudflare");
   assert.equal(JSON.stringify(health).includes("token-mock"), false);
@@ -239,7 +239,7 @@ test("HTTP: disparo registra 1x, conecta no site, DNS criado; disparo duplo não
 });
 
 test("HTTP: gerente não provisiona nem busca (403); pedido R$ 49,90 intacto", async () => {
-  const created = await call("POST", "/api/admin/users", { username: "gerente203", name: "Gerente", role: "gerente", siteIds: null, password: "SenhaForte203!" });
+  const created = await call("POST", "/api/admin/users", { username: "gerente203", name: "Gerente", role: "gerente", siteAccess: "all", password: "SenhaForte203!" });
   assert.equal(created.status, 201, JSON.stringify(created.data));
   const login = await fetch(`${base}/api/auth/login`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: "gerente203", password: "SenhaForte203!" }) });
   const cookie = login.headers.get("set-cookie");

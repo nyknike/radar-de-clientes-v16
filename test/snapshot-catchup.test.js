@@ -14,7 +14,7 @@ const SECRET = "segredo-teste-204";
 
 test("snapshotHealth: idade, atraso >24h, nunca feito e export >7 dias", () => {
   const now = Date.parse("2027-01-01T12:00:00.000Z");
-  assert.equal(RADAR_VERSION, "V21.20.6");
+  assert.equal(RADAR_VERSION, "V21.20.7");
   const fresh = snapshotHealth({ lastSnapshotAt: "2027-01-01T06:00:00.000Z", lastExportAt: "2026-12-30T12:00:00.000Z" }, now);
   assert.equal(fresh.snapshotAgeHours, 6);
   assert.equal(fresh.snapshotStale, false);
@@ -105,7 +105,7 @@ test("HTTP: catch-up dispara 1x ao acordar, sem duplicar em requisições simult
   }));
   const healths = await Promise.all(Array.from({ length: 10 }, () => fetch(`${srv.url}/api/health`).then(r => r.json())));
   for (const health of healths) {
-    assert.equal(health.version, "V21.20.6");
+    assert.equal(health.version, "V21.20.7");
     assert.equal(typeof health.backup.snapshotStale, "boolean");
     assert.equal(health.backup.exportStale, true);
     assert.equal(JSON.stringify(health).includes("supabase.co"), false, "health sem host do banco");

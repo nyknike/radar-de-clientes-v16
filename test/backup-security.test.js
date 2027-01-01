@@ -89,7 +89,7 @@ test("backup sem senha: checksum, versão incompatível e estrutura recusados", 
   const old = buildBackupPayload(seedState());
   old.radarVersion = "V21.20.0";
   assert.equal(parseBackup(old).payload.radarVersion, "V21.20.0");
-  assert.equal(RADAR_VERSION, "V21.20.6");
+  assert.equal(RADAR_VERSION, "V21.20.7");
 });
 
 // --- Unidade: headers e códigos de recuperação ------------------------------
@@ -191,17 +191,17 @@ const users = {};
 test.before(async () => {
   main = await startServer({}, seedState());
   for (const [username, role] of [["dono1", "dono"], ["gerente1", "gerente"], ["atendente1", "atendente"], ["visual1", "visualizador"]]) {
-    const r = await call(main.url, "POST", "/api/admin/users", { username, name: username, role, siteIds: null, password: PASSWORD });
+    const r = await call(main.url, "POST", "/api/admin/users", { username, name: username, role, siteAccess: "all", siteIds: null, password: PASSWORD });
     assert.equal(r.status, 201, JSON.stringify(r.data));
     users[username] = await login(main.url, username);
     assert.equal(users[username].status, 200);
   }
 });
 
-test("HTTP: health V21.20.6 e headers em painel, API e site gerado", async () => {
+test("HTTP: health V21.20.7 e headers em painel, API e site gerado", async () => {
   const healthRes = await fetch(`${main.url}/api/health`);
   const health = await healthRes.json();
-  assert.equal(health.version, "V21.20.6");
+  assert.equal(health.version, "V21.20.7");
   assert.equal(health.backup.snapshotsMode, "local");
   for (const url of ["/api/health", "/", "/site/site1", "/style.css", "/api/admin/central"]) {
     const r = await fetch(main.url + url);
