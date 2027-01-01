@@ -267,7 +267,7 @@ test("HTTP estáticos allowlist: painel/site ok, internos 404 sem login; health 
     const r = await fetch(base + url); assert.equal(r.status, 404, url); await r.text();
   }
   const health = await (await fetch(`${base}/api/health`)).json();
-  assert.equal(health.version, "V21.20.5");
+  assert.equal(health.version, "V21.20.6");
   assert.equal(health.ok, true);
   assert.equal(typeof health.persistentStorage, "boolean");
   assert.equal(health.publishing.publishedSites, 1);
@@ -349,7 +349,7 @@ test("HTTP backup: prévia avisa relacionais/credenciais, restore sem dono recus
   const preview = await call("POST", "/api/admin/backup/preview", { backup: JSON.stringify(payload) });
   assert.equal(preview.status, 200, preview.text);
   const warnings = preview.data.warnings.join(" ");
-  assert.match(warnings, /reservas relacionais\/agenda NÃO voltam pelo backup/i);
+  assert.match(warnings, /reservas relacionais\/agenda NÃO voltam por este backup/i);
   assert.match(warnings, /[Cc]redenciais voltam no tempo/);
   assert.match(warnings, /divergência estado × tabela/);
   assert.match(warnings, /trancaria você para fora/);
@@ -358,7 +358,7 @@ test("HTTP backup: prévia avisa relacionais/credenciais, restore sem dono recus
   assert.equal(restore.data.code, "restore_no_login_path");
   const exported = await call("POST", "/api/admin/backup/export", { confirmUnencrypted: "SEM SENHA" });
   assert.equal(exported.status, 200);
-  assert.equal(parseBackup(exported.text).payload.radarVersion, "V21.20.5");
+  assert.equal(parseBackup(exported.text).payload.radarVersion, "V21.20.6");
   let marked = null;
   for (let i = 0; i < 20 && !marked; i++) {
     marked = (await call("GET", "/api/admin/backup/status")).data.meta.lastExportAt || null;
@@ -406,4 +406,51 @@ test("HTTP trust proxy: XFF muda balde do intake e throttle de login não pune d
   assert.equal(blocked.status, 429);
   const owner = await login("dono205", { "X-Forwarded-For": "203.0.113.21" });
   assert.equal(owner.status, 200, "dono de outro IP não é punido");
+});
+
+test("HTTP auditoria cruzada: demo id exato, sem sequestro de venda, rascunho não público, Origin, logout legado, throttle senha", async () => {
+  const anon = { "Content-Type": "application/json" };
+  // Prefixo curto não casa venda (antes aprovava a primeira com aquele início).
+  assert.equal((await call("POST", "/api/demo/s/event", { event: "approved" }, anon)).status, 404);
+  const atendente = await login("atendente205");
+  assert.equal((await call("GET", "/api/demo/sale", undefined, atendente.auth)).status, 404);
+  const demo = await call("GET", "/api/demo/sale1", undefined, atendente.auth);
+  assert.equal(demo.status, 200, demo.text);
+  assert.equal(demo.data.sale.price, undefined, "pipeline completo só com leads.manage");
+  assert.deepEqual(demo.data.events, []);
+  // Segundo site + gerente limitado ao site1 não sequestra a venda do site2.
+  const site2 = { id: "site2", name: "Outro Restaurante", type: "restaurant", items: [] };
+  const reg2 = await call("POST", "/api/demo/register", { platform: site2, sale: { id: "sale2", platformId: "site2", name: "Outro Restaurante", stage: "preview" }, html: "<!doctype html><html></html>" });
+  assert.equal(reg2.status, 200, reg2.text);
+  const created = await call("POST", "/api/admin/users", { username: "gerente-restrito205", name: "Gerente Restrito", role: "gerente", siteIds: ["site1"], password: PASSWORD });
+  assert.equal(created.status, 201, created.text);
+  const restrito = await login("gerente-restrito205");
+  const hijack = await call("POST", "/api/demo/register", { platform, sale: { id: "sale2", platformId: "site1", name: "Sequestrado", stage: "approved" }, html: "<!doctype html><html></html>" }, restrito.auth);
+  assert.equal(hijack.status, 409, hijack.text);
+  const stateAfter = await call("GET", "/api/state");
+  assert.equal(stateAfter.data.state.sales.find(s => s.id === "sale2").platformId, "site2");
+  // Rascunho sem publicação/venda: nem leitura pública nem pedido.
+  const draft = { id: "rascunho205", name: "Rascunho", type: "restaurant", items: [{ cat: "Pratos", name: "Massa", price: "10,00", active: true }] };
+  const putState = await call("PUT", "/api/state", { platforms: [...stateAfter.data.state.platforms, draft] });
+  assert.equal(putState.status, 200, putState.text);
+  assert.equal((await call("GET", "/api/site/rascunho205", undefined, anon)).status, 404);
+  assert.equal((await call("POST", "/api/intake/orders", { siteId: "rascunho205", name: "X", contact: "1", items: [{ name: "Massa", cat: "Pratos", quantity: 1 }] }, anon)).status, 404);
+  // Origin estrangeira em mutação por cookie = 403; mesma origem passa.
+  const foreign = await call("PATCH", "/api/admin/orders/order-pix-expired", { siteId: "site1", status: "accepted" }, { ...atendente.auth, Origin: "https://malicioso.example" });
+  assert.equal(foreign.status, 403, foreign.text);
+  const sameOrigin = await call("PATCH", "/api/admin/orders/order-pix-expired", { siteId: "site1", status: "accepted" }, { ...atendente.auth, Origin: base });
+  assert.equal(sameOrigin.status, 200, sameOrigin.text);
+  // Logout invalida cópia do cookie do segredo administrativo.
+  const legacyLogin = await call("POST", "/api/auth/login", { secret: SECRET }, anon);
+  assert.equal(legacyLogin.status, 200, legacyLogin.text);
+  const legacyCookie = (legacyLogin.headers.get("set-cookie") || "").split(";")[0];
+  assert.equal((await call("GET", "/api/auth/me", undefined, { Cookie: legacyCookie })).status, 200);
+  await call("POST", "/api/auth/logout", {}, { "Content-Type": "application/json", Cookie: legacyCookie });
+  assert.equal((await call("GET", "/api/auth/me", undefined, { Cookie: legacyCookie })).status, 401);
+  // Troca de senha: 5 atuais erradas -> 429.
+  const visual = await login("visual205");
+  for (let i = 0; i < 5; i++) {
+    assert.equal((await call("POST", "/api/auth/change-password", { currentPassword: "errada-205x", newPassword: "NovaSenha205!" }, visual.auth)).status, 401);
+  }
+  assert.equal((await call("POST", "/api/auth/change-password", { currentPassword: PASSWORD, newPassword: "NovaSenha205!" }, visual.auth)).status, 429);
 });

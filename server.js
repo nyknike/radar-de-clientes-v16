@@ -46,7 +46,7 @@ const { LEAD_STATUSES, LEAD_PRIORITIES, CONTACT_CHANNELS, normalizeLead, findDup
 const authModule = await importWithRootFallback("./lib/auth.js", "./auth.js", "de usuários e permissões");
 const { ROLES, ROLE_LABELS, ACTIONS, PERMISSIONS, can, allowedSiteIds, hashPassword, verifyPassword, verifyPasswordOrDummy, passwordPolicyError, normalizeUsername, normalizeSiteIds, publicUser, newSessionToken, sessionTokenHash, sessionIsValid, createLoginThrottle, timingSafeStringEqual, generateRecoveryCodes, recoveryCodeHash, recoveryCodeMatches } = authModule;
 const backupModule = await importWithRootFallback("./lib/backup.js", "./backup.js", "de backup e restauração");
-const { RADAR_VERSION, SNAPSHOT_RETENTION, BackupError, buildBackupPayload, encryptBackupPayload, parseBackup, backupSummary, stateCounts, stateChecksum, snapshotHealth } = backupModule;
+const { RADAR_VERSION, SNAPSHOT_RETENTION, BackupError, buildBackupPayload, encryptBackupPayload, parseBackup, backupSummary, stateCounts, stateChecksum, snapshotHealth, RELATIONAL_TABLES, normalizeRelational, relationalChecksum, relationalSummary, relationalWarnings } = backupModule;
 const { securityHeaders } = await importWithRootFallback("./lib/security.js", "./security.js", "de headers de segurança");
 const reportsModule = await importWithRootFallback("./lib/reports.js", "./reports.js", "de relatórios da central");
 const { parsePeriod, buildCentral, buildSalesReport, salesReportCsv, sitesReportCsv, siteCatalog, todayLocal } = reportsModule;
@@ -186,7 +186,7 @@ function normalizeState(x={}) {
     authSettings: x.authSettings && typeof x.authSettings === "object" && !Array.isArray(x.authSettings) ? { legacySecretEnabled: x.authSettings.legacySecretEnabled !== false, sessionEpoch: Math.max(0, Math.floor(Number(x.authSettings.sessionEpoch) || 0)) } : { legacySecretEnabled: true, sessionEpoch: 0 },
     // V21.20.1: metadados de backup/snapshot (status visível na Central).
     backupMeta: x.backupMeta && typeof x.backupMeta === "object" && !Array.isArray(x.backupMeta)
-      ? Object.fromEntries(["lastSnapshotAt","lastSnapshotKind","lastSnapshotStatus","lastSnapshotError","lastSnapshotAttemptAt","lastDailySnapshotDay","lastExportAt","lastRestoreAt"].filter(k => typeof x.backupMeta[k] === "string").map(k => [k, x.backupMeta[k].slice(0, 300)]))
+      ? Object.fromEntries(["lastSnapshotAt","lastSnapshotKind","lastSnapshotStatus","lastSnapshotError","lastSnapshotAttemptAt","lastDailySnapshotDay","lastExportAt","lastRestoreAt","lastExportRelationalStatus","lastSnapshotRelationalStatus","lastRestoreRelationalStatus"].filter(k => typeof x.backupMeta[k] === "string").map(k => [k, x.backupMeta[k].slice(0, 300)]))
       : {}
   };
 }
@@ -745,13 +745,13 @@ app.get("/api/health", async (_req,res)=>{
   await stateReady;
   triggerSnapshotCheckOnRequest(); // V21.20.4: catch-up em segundo plano, sem travar o health
   if(isProduction && !storage.connected && Date.now()-lastRemoteAttemptAt>20000) await loadRemoteState();
-  res.status(200).json({ok:true,version:"V21.20.5",persistentStorage:storage.connected,storage:{configured:storage.configured,connected:storage.connected,error:storage.connected?null:storage.error,checkedAt:storage.checkedAt},integrations:cfg,payments:{enabled:credentialsKeyConfigured(),encryptionConfigured:credentialsKeyConfigured(),connectedSites:Object.keys(state.paymentConfigs||{}).length},publishing:{generatorVersion:GENERATOR_VERSION,cloudflareConfigured:Boolean(process.env.CLOUDFLARE_API_TOKEN&&process.env.CLOUDFLARE_ACCOUNT_ID),publishedSites:state.publishedSites.length,customDomains:domainEntries().length,domainsActive:Object.values(state.publishing||{}).filter(x=>x?.customDomain&&x?.domainStatus==="ativo").length,autoRepublishSites:Object.values(state.publishing||{}).filter(x=>x?.autoRepublish===true).length},domainsAuto:{configured:registrarConfig().configured,provider:registrarConfig().provider,provisioned:Object.values(state.publishing||{}).filter(x=>x?.domainAutomation?.domain).length,expiringSoon:Object.values(state.publishing||{}).filter(x=>expiryAlert(x?.domainAutomation?.expiresAt)).length},leads:{total:(state.leads||[]).length},backup:{snapshotsMode:snapshotMode(),snapshotsAvailable:snapshotMode()==="local"?true:snapshotTableState.available,lastSnapshotStatus:state.backupMeta?.lastSnapshotStatus||null,...snapshotHealth(state.backupMeta)}});
+  res.status(200).json({ok:true,version:"V21.20.6",persistentStorage:storage.connected,storage:{configured:storage.configured,connected:storage.connected,error:storage.connected?null:storage.error,checkedAt:storage.checkedAt},integrations:cfg,payments:{enabled:credentialsKeyConfigured(),encryptionConfigured:credentialsKeyConfigured(),connectedSites:Object.keys(state.paymentConfigs||{}).length},publishing:{generatorVersion:GENERATOR_VERSION,cloudflareConfigured:Boolean(process.env.CLOUDFLARE_API_TOKEN&&process.env.CLOUDFLARE_ACCOUNT_ID),publishedSites:state.publishedSites.length,customDomains:domainEntries().length,domainsActive:Object.values(state.publishing||{}).filter(x=>x?.customDomain&&x?.domainStatus==="ativo").length,autoRepublishSites:Object.values(state.publishing||{}).filter(x=>x?.autoRepublish===true).length},domainsAuto:{configured:registrarConfig().configured,provider:registrarConfig().provider,provisioned:Object.values(state.publishing||{}).filter(x=>x?.domainAutomation?.domain).length,expiringSoon:Object.values(state.publishing||{}).filter(x=>expiryAlert(x?.domainAutomation?.expiresAt)).length},leads:{total:(state.leads||[]).length},backup:{snapshotsMode:snapshotMode(),snapshotsAvailable:snapshotMode()==="local"?true:snapshotTableState.available,lastSnapshotStatus:state.backupMeta?.lastSnapshotStatus||null,...snapshotHealth(state.backupMeta)}});
 });
 
 // Status público mostra apenas se variáveis existem; nunca devolve valores secretos.
 app.get("/api/integrations/status", (_req,res)=>{
   res.setHeader("Cache-Control", "no-store");
-  res.json({ok:true,version:"V21.20.5",integrations:getIntegrationStatus()});
+  res.json({ok:true,version:"V21.20.6",integrations:getIntegrationStatus()});
 });
 
 // O servidor é a fonte compartilhada dos dados entre dispositivos.
@@ -834,12 +834,16 @@ app.put("/api/state", adminAuth, requirePerm("sites.edit"), async (req,res)=>{
 });
 app.get("/api/demo/:id", adminAuth, requirePerm("sites.view"), async (req,res)=>{
   if(!await requireStorage(res)) return;
+  // Auditoria cruzada V21.20.5: id EXATO (prefixo curto casava a primeira
+  // venda) e pipeline completo só com leads.manage, como no /api/state.
   const code=String(req.params.id);
-  const sale=state.sales.find(x=>String(x.id)===code||String(x.id).replace(/-/g,"").startsWith(code));
+  const sale=state.sales.find(x=>String(x.id)===code);
   if(!sale) return res.status(404).json({ok:false,error:"Demonstração não encontrada."});
-  if(!can(req.auth,"sites.view",sale.platformId||sale.businessId||null)) return res.status(403).json({ok:false,error:"Seu usuário não tem permissão para este site.",permission:"sites.view"});
-  const platform=state.platforms.find(x=>String(x.id)===String(sale.platformId||sale.businessId))||state.platforms.find(x=>String(x.name)===String(sale.name));
-  res.json({ok:true,sale,platform:platform||null,events:state.events.filter(x=>String(x.saleId)===String(sale.id))});
+  const saleSiteId=sale.platformId||sale.businessId||null;
+  if(saleSiteId?!can(req.auth,"sites.view",saleSiteId):!can(req.auth,"leads.manage")) return res.status(403).json({ok:false,error:"Seu usuário não tem permissão para este site.",permission:"sites.view"});
+  const platform=state.platforms.find(x=>String(x.id)===String(saleSiteId))||(can(req.auth,"leads.manage")?state.platforms.find(x=>String(x.name)===String(sale.name)):null);
+  const commercial=can(req.auth,"leads.manage");
+  res.json({ok:true,sale:commercial?sale:{id:sale.id,name:sale.name,stage:sale.stage,platformId:saleSiteId,demoViewedAt:sale.demoViewedAt||null,approvedAt:sale.approvedAt||null},platform:platform?sanitizePlatform(platform):null,events:commercial?state.events.filter(x=>String(x.saleId)===String(sale.id)):[]});
 });
 
 app.get("/api/site/:id", async (req,res)=>{
@@ -862,9 +866,9 @@ app.get("/api/site/:id", async (req,res)=>{
     if(!platform) return res.status(404).json({ok:false,error:"A demonstração existe, mas o projeto do site não foi encontrado no servidor."});
     return res.json({ok:true,kind:"demo",platform:sanitizePlatform(platform),sale:{id:sale.id,name:sale.name,stage:sale.stage,demoViewedAt:sale.demoViewedAt||null,approvedAt:sale.approvedAt||null}});
   }
-  const platform=state.platforms.find(x=>String(x.id)===id);
-  if(!platform) return res.status(404).json({ok:false,error:"Site não encontrado no armazenamento público do servidor."});
-  res.json({ok:true,kind:"published",platform:sanitizePlatform(platform),sale:null});
+  // Auditoria cruzada V21.20.5: rascunho (platform sem publicação nem venda
+  // de demonstração) não é público — mesmo critério de reservas/sitemap.
+  return res.status(404).json({ok:false,error:"Site não encontrado no armazenamento público do servidor."});
 });
 
 // V21.18.0: site do domínio personalizado que chamou (roteamento por Host).
@@ -890,6 +894,11 @@ app.post("/api/demo/register", adminAuth, requirePerm("sites.publish",req=>req.b
     return res.status(413).json({ok:false,error:"A versão HTML da demonstração está vazia ou ultrapassa 4 MB."});
   }
   await withOrderMutation(async ()=>{
+    // Auditoria cruzada V21.20.5: venda existente de OUTRO site não pode ser
+    // movida/sobrescrita registrando demonstração do próprio site.
+    const existingSale=state.sales.find(x=>String(x.id)===String(sale.id));
+    const existingSiteId=existingSale?.platformId||existingSale?.businessId||null;
+    if(existingSiteId&&String(existingSiteId)!==id) return res.status(409).json({ok:false,error:"Esta demonstração já pertence a outro site. Nada foi alterado."});
     const previousSnapshot=snapshotState(), previousPlatforms=JSON.parse(JSON.stringify(state.platforms));
     const savedAt=new Date().toISOString();
     const cleanSale={...sale,platformId:id,businessId:id,updatedAt:savedAt};
@@ -942,13 +951,15 @@ app.put("/api/public-sites/:id", adminAuth, requirePerm("sites.publish",siteFrom
 });
 app.get("/api/public-status", async (_req,res)=>{
   if(!await requireStorage(res)) return;
-  res.json({ok:true,version:"V21.20.5",persistentStorage:storage.connected,sales:state.sales.length,platforms:state.platforms.length,publishedSites:state.publishedSites.length});
+  res.json({ok:true,version:"V21.20.6",persistentStorage:storage.connected,sales:state.sales.length,platforms:state.platforms.length,publishedSites:state.publishedSites.length});
 });
 
 app.post("/api/demo/:id/event", async (req,res)=>{
   if(!await requireStorage(res)) return;
+  // Auditoria cruzada V21.20.5: id exato — prefixo de 1 caractere aprovava
+  // a primeira venda cujo id começasse com ele, sem conhecer o link.
   const code=String(req.params.id);
-  const sale=state.sales.find(x=>String(x.id)===code||String(x.id).replace(/-/g,"").startsWith(code));
+  const sale=state.sales.find(x=>String(x.id)===code);
   if(!sale) return res.status(404).json({ok:false,error:"Demonstração não encontrada."});
   const event=String(req.body?.event||"");
   if(!["viewed","approved"].includes(event)) return res.status(400).json({ok:false,error:"Evento inválido."});
@@ -1132,6 +1143,10 @@ app.post("/api/admin/session",handleLogin);
 app.post("/api/auth/login",handleLogin);
 async function handleLogout(req,res){
   const token=cookieValue(req,USER_SESSION_COOKIE);
+  // Auditoria cruzada V21.20.5: cookie do segredo é stateless (HMAC); sem
+  // subir a época, cópia dele continuava valendo após o logout. Só sobe com
+  // cookie válido apresentado (chamada anônima não derruba o dono).
+  if(validAdminSession(req)) state.authSettings={...(state.authSettings||{}),sessionEpoch:(Number(state.authSettings?.sessionEpoch)||0)+1};
   req.auth=authenticate(req);
   if(token){
     const hash=sessionTokenHash(token);
@@ -1150,12 +1165,17 @@ app.get("/api/auth/me",adminAuth,(req,res)=>{
   res.setHeader("Cache-Control","no-store");
   res.json({ok:true,auth:{kind:req.auth.kind,username:req.auth.username,name:req.auth.name||"",role:req.auth.role,siteIds:req.auth.siteIds??null},permissions:PERMISSIONS[req.auth.role]||[],legacySecretEnabled:legacySecretEnabled(),usersConfigured:(state.users||[]).length>0});
 });
+const changePasswordThrottle=createLoginThrottle({maxAttempts:5,lockMs:15*60*1000,windowMs:15*60*1000});
 app.post("/api/auth/change-password",adminAuth,async(req,res)=>{
   if(req.auth.kind!=="user")return res.status(400).json({ok:false,error:"Entre com seu usuário para trocar a senha. O segredo administrativo se troca no Render (ADMIN_PANEL_SECRET)."});
   if(!await requireStorage(res))return;
   const user=userById(req.auth.userId);
   if(!user)return res.status(404).json({ok:false,error:"Usuário não encontrado."});
-  if(!verifyPassword(String(req.body?.currentPassword||""),user.passwordHash))return res.status(401).json({ok:false,error:"Senha atual incorreta."});
+  const throttleKey=loginThrottleKey(req,user.username);
+  const retryMs=changePasswordThrottle.retryAfterMs(throttleKey);
+  if(retryMs>0){res.setHeader("Retry-After",String(Math.ceil(retryMs/1000)));return res.status(429).json({ok:false,error:`Muitas tentativas. Aguarde ${Math.ceil(retryMs/1000)} segundo(s) e tente de novo.`,retryAfterSeconds:Math.ceil(retryMs/1000)});}
+  if(!verifyPassword(String(req.body?.currentPassword||""),user.passwordHash)){changePasswordThrottle.recordFailure(throttleKey);return res.status(401).json({ok:false,error:"Senha atual incorreta."});}
+  changePasswordThrottle.recordSuccess(throttleKey);
   const policyError=passwordPolicyError(req.body?.newPassword,user.username);
   if(policyError)return res.status(400).json({ok:false,error:policyError});
   await withOrderMutation(async()=>{
@@ -1364,6 +1384,10 @@ function snapshotSummary(record) {
     radarVersion: record.radarVersion, counts: record.counts,
     checksum: record.checksum, stateBytes: record.stateBytes,
     createdBy: record.createdBy || null,
+    relational: record.relationalStored === false
+      ? { status: "unavailable", counts: record.relational?.counts || null, errors: { _all: "snapshot gravado sem o pacote relacional (coluna ainda não criada: rode supabase-v21.20.6.sql com aprovação)" } }
+      : record.relational ? relationalSummary(record.relational)
+      : { status: "absent-v1", counts: null, errors: { _all: "snapshot antigo, sem pacote relacional" } },
   };
 }
 function localSnapshotDir() { return path.join(DATA_DIR, "backups"); }
@@ -1386,7 +1410,11 @@ async function listSnapshotRecords() {
     }
     return records.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   }
-  const result = await supabaseRest("radar_state_backups?select=id,kind,created_at,radar_version,counts,checksum,state_bytes,created_by&order=created_at.desc&limit=100");
+  let result = await supabaseRest("radar_state_backups?select=id,kind,created_at,radar_version,counts,checksum,state_bytes,created_by,relational&order=created_at.desc&limit=100");
+  if (!result.ok && /relational|PGRST204|42703/i.test(result.text || "")) {
+    // Coluna relacional ainda não criada (SQL V21.20.6 pendente): lista sem ela.
+    result = await supabaseRest("radar_state_backups?select=id,kind,created_at,radar_version,counts,checksum,state_bytes,created_by&order=created_at.desc&limit=100");
+  }
   if (!result.ok) {
     if (isMissingSnapshotTable(result)) throw snapshotTableMissingError();
     throw new BackupError(`Não foi possível listar snapshots (Supabase HTTP ${result.status}).`, "snapshot_failed");
@@ -1395,6 +1423,7 @@ async function listSnapshotRecords() {
   return (result.data || []).map(row => ({
     id: row.id, kind: row.kind, createdAt: row.created_at, radarVersion: row.radar_version,
     counts: row.counts, checksum: row.checksum, stateBytes: row.state_bytes, createdBy: row.created_by,
+    relational: row.relational || null,
   }));
 }
 async function getSnapshotRecord(id) {
@@ -1414,7 +1443,7 @@ async function getSnapshotRecord(id) {
   return {
     id: row.id, kind: row.kind, createdAt: row.created_at, radarVersion: row.radar_version,
     counts: row.counts, checksum: row.checksum, stateBytes: row.state_bytes,
-    createdBy: row.created_by, state: row.state,
+    createdBy: row.created_by, state: row.state, relational: row.relational || null,
   };
 }
 async function deleteSnapshotRecord(id) {
@@ -1451,20 +1480,101 @@ async function storeSnapshotRecord(record) {
     fs.renameSync(file + ".tmp", file);
     return;
   }
-  const result = await supabaseRest("radar_state_backups", {
+  const row = {
+    id: record.id, kind: record.kind, created_at: record.createdAt,
+    radar_version: record.radarVersion, counts: record.counts,
+    checksum: record.checksum, state_bytes: record.stateBytes,
+    created_by: record.createdBy, state: record.state,
+  };
+  let result = await supabaseRest("radar_state_backups", {
     method: "POST", prefer: "return=minimal",
-    body: {
-      id: record.id, kind: record.kind, created_at: record.createdAt,
-      radar_version: record.radarVersion, counts: record.counts,
-      checksum: record.checksum, state_bytes: record.stateBytes,
-      created_by: record.createdBy, state: record.state,
-    },
+    body: record.relational ? { ...row, relational: record.relational } : row,
   });
+  if (!result.ok && record.relational && /relational|PGRST204|42703/i.test(result.text || "")) {
+    // SQL V21.20.6 ainda não rodado: grava o snapshot do estado e marca a
+    // cobertura relacional como NÃO gravada (visível, nunca fingida).
+    record.relationalStored = false;
+    result = await supabaseRest("radar_state_backups", { method: "POST", prefer: "return=minimal", body: row });
+  }
   if (!result.ok) {
     if (isMissingSnapshotTable(result)) throw snapshotTableMissingError();
     throw new BackupError(`Não foi possível gravar o snapshot (Supabase HTTP ${result.status}).`, "snapshot_failed");
   }
   snapshotTableState = { available: true, reason: null, checkedAt: Date.now() };
+}
+
+// V21.20.6 — Captura/aplicação das tabelas relacionais (agenda/estoque).
+// Leitura paginada via PostgREST com a chave service_role (mesma camada do
+// restante do servidor). Falha por tabela vira erro registrado no pacote:
+// o backup sai mesmo assim, mas marcado partial/unavailable.
+const RELATIONAL_ORDER = {
+  radar_reservations: "created_at.asc,id.asc",
+  radar_booking_slots: "site_id.asc,slot_date.asc,slot_time.asc",
+  radar_booking_tables: "id.asc",
+  radar_inventory_movements: "created_at.asc,id.asc",
+};
+async function captureRelational() {
+  const capturedAt = new Date().toISOString();
+  if (!supabaseConfig()) {
+    return normalizeRelational({ status: "unavailable", capturedAt, tables: {}, errors: { _all: "Supabase não configurado neste ambiente: as tabelas relacionais não foram lidas" } });
+  }
+  const tables = {}, errors = {};
+  for (const table of Object.keys(RELATIONAL_TABLES)) {
+    const limit = RELATIONAL_TABLES[table].limit;
+    const rows = [];
+    try {
+      for (let offset = 0; ; offset += 1000) {
+        const result = await supabaseRest(`${table}?select=*&order=${RELATIONAL_ORDER[table]}&limit=1000&offset=${offset}`);
+        if (!result.ok) throw new Error(`HTTP ${result.status}${/PGRST205|42P01|Could not find the table/i.test(result.text || "") ? " (tabela não existe neste banco)" : ""}`);
+        const page = Array.isArray(result.data) ? result.data : [];
+        rows.push(...page);
+        if (rows.length > limit) throw new Error(`mais de ${limit} linhas (limite do backup)`);
+        if (page.length < 1000) break;
+      }
+      tables[table] = rows;
+    } catch (error) {
+      tables[table] = [];
+      errors[table] = `não foi possível ler ${table}: ${String(error?.message || error).slice(0, 200)}`;
+    }
+  }
+  const okTables = Object.keys(RELATIONAL_TABLES).filter(t => !errors[t]).length;
+  const status = okTables === Object.keys(RELATIONAL_TABLES).length ? "complete" : okTables === 0 ? "unavailable" : "partial";
+  return normalizeRelational({ status, capturedAt, tables, errors });
+}
+async function relationalRest(pathname, options) {
+  const result = await supabaseRest(pathname, options);
+  if (!result.ok) throw new Error(`Supabase HTTP ${result.status} em ${pathname.split("?")[0]}`);
+  return result;
+}
+// Aplica o pacote substituindo as 4 tabelas. Caminho preferido: RPC
+// transacional radar_restore_relational_backup (supabase-v21.20.6.sql,
+// pendente de aprovação). Sem a RPC, sequência REST em ordem segura de FK;
+// quem chama guarda o pacote anterior e compensa (rollback) em falha.
+async function applyRelational(relational) {
+  const tables = relational.tables;
+  const rpc = await supabaseRest("rpc/radar_restore_relational_backup", { method: "POST", body: { p_payload: tables } });
+  if (rpc.ok) {
+    if (rpc.data && rpc.data.ok === false) throw new Error(`restauração relacional recusada pelo banco: ${String(rpc.data.error || "erro").slice(0, 200)}`);
+    return "rpc-transacional";
+  }
+  if (!/PGRST202|404|Could not find the function/i.test(`${rpc.status} ${rpc.text || ""}`)) {
+    throw new Error(`Supabase HTTP ${rpc.status} na restauração relacional`);
+  }
+  // Fallback REST: apaga filhos antes dos pais, insere pais antes dos filhos.
+  for (const table of ["radar_reservations", "radar_booking_slots", "radar_booking_tables", "radar_inventory_movements"]) {
+    await relationalRest(`${table}?id=not.is.null`, { method: "DELETE", prefer: "return=minimal" });
+  }
+  const insert = async (table, rows) => {
+    for (let i = 0; i < rows.length; i += 500) {
+      await relationalRest(table, { method: "POST", prefer: "return=minimal", body: rows.slice(i, i + 500) });
+    }
+  };
+  await insert("radar_booking_tables", tables.radar_booking_tables);
+  // id do slot é bigserial: não preservar (a chave natural é site+data+hora).
+  await insert("radar_booking_slots", tables.radar_booking_slots.map(({ id, ...row }) => row));
+  await insert("radar_reservations", tables.radar_reservations);
+  await insert("radar_inventory_movements", tables.radar_inventory_movements);
+  return "rest-com-rollback";
 }
 // Captura o estado no instante da chamada (clone) e grava fora do JSON
 // principal. Quem chama decide se espera (manual/pré-restauração) ou não
@@ -1472,12 +1582,18 @@ async function storeSnapshotRecord(record) {
 async function createSnapshot(kind, createdBy) {
   const captured = JSON.parse(snapshotState());
   const createdAt = new Date().toISOString();
+  // V21.20.6: snapshot leva o pacote relacional junto (quando legível).
+  const relational = await captureRelational().catch(error => normalizeRelational({
+    status: "unavailable", capturedAt: createdAt, tables: {},
+    errors: { _all: `falha ao ler tabelas relacionais: ${String(error?.message || error).slice(0, 200)}` },
+  }));
   const record = {
     id: crypto.randomUUID(), kind, createdAt, radarVersion: RADAR_VERSION,
-    counts: stateCounts(captured), checksum: stateChecksum(captured),
+    counts: { ...stateCounts(captured), relational: relational.counts, relationalStatus: relational.status },
+    checksum: stateChecksum(captured),
     stateBytes: Buffer.byteLength(JSON.stringify(captured), "utf8"),
     createdBy: createdBy ? String(createdBy).slice(0, 120) : null,
-    state: captured,
+    state: captured, relational,
   };
   try {
     await storeSnapshotRecord(record);
@@ -1492,6 +1608,7 @@ async function createSnapshot(kind, createdBy) {
   meta.lastSnapshotAt = createdAt;
   meta.lastSnapshotKind = kind;
   meta.lastSnapshotStatus = "ok";
+  meta.lastSnapshotRelationalStatus = record.relationalStored === false ? "unavailable" : relational.status;
   meta.lastSnapshotError = null;
   meta.lastSnapshotAttemptAt = createdAt;
   pruneSnapshots().catch(() => {});
@@ -1583,7 +1700,6 @@ function restoreLoginPathError(restored) {
   return "Restauração recusada: este backup não tem nenhum usuário dono ativo e o acesso pelo segredo administrativo está desligado (ou sem segredo configurado). Restaurar trancaria você para fora, sem como desfazer. Use um backup com dono ativo ou reative o segredo administrativo antes.";
 }
 const RESTORE_WARNINGS = [
-  "Reservas relacionais/agenda NÃO voltam pelo backup: horários, mesas e reservas da tabela do Supabase não estão no arquivo; após restaurar, a agenda pode divergir do estado restaurado (divergência estado × tabela possível). Confira a agenda depois.",
   "Credenciais voltam no tempo: senha, códigos de recuperação e o acesso pelo segredo administrativo voltam a ser os da data do backup (código já usado pode ressuscitar; código novo pode sumir).",
 ];
 function exportPasswordOrConfirm(body) {
@@ -1614,24 +1730,38 @@ app.get("/api/admin/backup/status", adminAuth, requirePerm("backup.manage"), asy
     health: snapshotHealth(backupMeta()),
     counts: stateCounts(state),
     stateBytes: Buffer.byteLength(snapshotState(), "utf8"),
-    warning: "O backup contém usuários (hash de senha), credenciais Mercado Pago criptografadas, leads e dados de clientes. Guarde o arquivo em local seguro, nunca compartilhe, e guarde a senha separada do arquivo.",
+    relational: {
+      configured: Boolean(supabaseConfig()),
+      tables: Object.keys(RELATIONAL_TABLES),
+      lastExportStatus: backupMeta().lastExportRelationalStatus || null,
+      lastSnapshotStatus: backupMeta().lastSnapshotRelationalStatus || null,
+      note: supabaseConfig()
+        ? "Backup v2 inclui reservas, horários, mesas e movimentações de estoque das tabelas do Supabase; se a leitura falhar, o arquivo sai marcado como parcial/indisponível, nunca como completo."
+        : "Sem Supabase neste ambiente: as tabelas relacionais não são lidas e o backup sai marcado como cobertura relacional indisponível.",
+    },
+    warning: "O backup contém usuários (hash de senha), credenciais Mercado Pago criptografadas, leads, dados de clientes e reservas (com código de cancelamento). Guarde o arquivo em local seguro, nunca compartilhe, e guarde a senha separada do arquivo.",
   });
 });
 app.post("/api/admin/backup/export", adminAuth, requirePerm("backup.manage"), limitBackup, async (req, res) => {
   if (!await requireStorage(res)) return;
   try {
     const password = exportPasswordOrConfirm(req.body || {});
-    const payload = buildBackupPayload(JSON.parse(snapshotState()), { source: "export" });
+    const relational = await captureRelational();
+    const payload = buildBackupPayload(JSON.parse(snapshotState()), { source: "export", relational });
     if (password && password.length < 10) throw new BackupError("A senha do backup precisa ter pelo menos 10 caracteres. Guarde-a separada do arquivo: sem ela o backup não abre.", "backup_password_weak");
     // V21.20.5: lastExportAt só após o envio concluir E a persistência
     // conferir; se persistir falhar, o indicador volta ao valor anterior
     // (nada de falso "backup baixado").
     const previousExportAt = backupMeta().lastExportAt || null;
+    const previousExportRelational = backupMeta().lastExportRelationalStatus || null;
+    res.setHeader("X-Radar-Backup-Relational", relational.status);
     sendBackupFile(res, payload, password, "radar-backup", async () => {
       backupMeta().lastExportAt = payload.createdAt;
-      recordAudit(req, "backup.export", { detail: `Backup completo baixado (${password ? "criptografado com senha" : "SEM SENHA, risco confirmado"}): ${payload.counts.platforms} site(s), ${payload.counts.orders} pedido(s), ${payload.counts.leads} lead(s).` });
+      backupMeta().lastExportRelationalStatus = relational.status;
+      recordAudit(req, "backup.export", { detail: `Backup v2 baixado (${password ? "criptografado com senha" : "SEM SENHA, risco confirmado"}): ${payload.counts.platforms} site(s), ${payload.counts.orders} pedido(s), ${payload.counts.leads} lead(s); agenda relacional ${relational.status} (${relational.counts.radar_reservations} reserva(s), ${relational.counts.radar_booking_slots} horário(s), ${relational.counts.radar_booking_tables} mesa(s), ${relational.counts.radar_inventory_movements} movimentação(ões))${Object.keys(relational.errors).length ? `; fora do arquivo: ${Object.keys(relational.errors).join(", ")}` : ""}.` });
       if (!await persistState().catch(() => false)) {
         backupMeta().lastExportAt = previousExportAt;
+        backupMeta().lastExportRelationalStatus = previousExportRelational;
         console.error("Backup enviado, mas não foi possível persistir lastExportAt; indicador revertido.");
         await persistState().catch(() => false);
       }
@@ -1650,6 +1780,7 @@ app.post("/api/admin/backup/preview", adminAuth, requirePerm("backup.manage"), l
       warnings: [
         encrypted ? "Backup criptografado aberto com a senha informada." : "ATENÇÃO: este backup NÃO tem senha. Quem tiver o arquivo lê os dados do Radar.",
         "Restaurar substitui TODO o estado atual (sites, pedidos, reservas, leads, usuários).",
+        ...relationalWarnings(payload),
         ...RESTORE_WARNINGS,
         ...(restoreLoginPathError(normalizeState(JSON.parse(JSON.stringify(payload.state)))) ? [restoreLoginPathError(normalizeState(JSON.parse(JSON.stringify(payload.state))))] : []),
         "Antes de restaurar, o Radar cria um snapshot do estado atual para desfazer.",
@@ -1661,6 +1792,37 @@ app.post("/api/admin/backup/preview", adminAuth, requirePerm("backup.manage"), l
 async function applyRestore(req, res, payload, encrypted, preSnapshot) {
   await withOrderMutation(async () => {
     const previousSnapshot = snapshotState();
+    const relational = payload.relational || null;
+    // V21.20.6: só pacote relacional COMPLETO substitui as tabelas. Parcial/
+    // indisponível/v1 restaura o estado e preserva a agenda atual (apagar
+    // tabela com pacote incompleto destruiria dado que o arquivo não tem).
+    let relationalResult = { status: relational ? relational.status : "absent-v1", applied: false, mode: null,
+      counts: relational ? relational.counts : null,
+      note: relational ? null : "backup antigo sem pacote relacional: agenda atual preservada" };
+    let previousRelational = null;
+    if (relational?.status === "complete") {
+      if (!supabaseConfig()) {
+        relationalResult.note = "sem Supabase neste ambiente: agenda do arquivo não foi aplicada (não há tabelas aqui)";
+      } else {
+        previousRelational = await captureRelational();
+        if (previousRelational.status !== "complete") {
+          return res.status(503).json({ ok: false, code: "relational_unreadable",
+            error: "Não foi possível ler as tabelas atuais da agenda para garantir o rollback, então nada foi restaurado. Confira o banco e tente de novo." });
+        }
+        try {
+          relationalResult.mode = await applyRelational(relational);
+          relationalResult.applied = true;
+        } catch (error) {
+          // Rollback compensatório: reaplica o pacote anterior.
+          let rolledBack = false;
+          try { await applyRelational(previousRelational); rolledBack = true; } catch { /* relatado abaixo */ }
+          return res.status(500).json({ ok: false, code: "relational_restore_failed",
+            error: `Falha ao restaurar a agenda relacional (${String(error?.message || error).slice(0, 200)}). Estado não foi alterado; agenda anterior ${rolledBack ? "reaplicada (rollback)" : "NÃO pôde ser reaplicada — confira a agenda e restaure o snapshot pré-restauração"}.` });
+        }
+      }
+    } else if (relational) {
+      relationalResult.note = `cobertura relacional ${relational.status}: agenda atual preservada (tabelas não foram apagadas)`;
+    }
     const restored = normalizeState(JSON.parse(JSON.stringify(payload.state)));
     restored.sessions = []; // revoga todas as sessões de usuário
     // Revoga também o cookie do segredo administrativo (época de sessão).
@@ -1668,23 +1830,36 @@ async function applyRestore(req, res, payload, encrypted, preSnapshot) {
       ...restored.authSettings,
       sessionEpoch: (Number(state.authSettings?.sessionEpoch) || 0) + 1,
     };
+    const previousMeta = { ...(state.backupMeta || {}) };
     state = restored;
     const meta = backupMeta();
+    // Indicadores de backup não voltam no tempo com o estado restaurado:
+    // mantém o registro mais recente de exportação/snapshot.
+    for (const key of ["lastExportAt", "lastExportRelationalStatus", "lastSnapshotAt", "lastSnapshotKind", "lastSnapshotStatus", "lastSnapshotRelationalStatus"]) {
+      if (previousMeta[key] && (!meta[key] || String(previousMeta[key]) > String(meta[key]))) meta[key] = previousMeta[key];
+    }
     meta.lastRestoreAt = new Date().toISOString();
+    meta.lastRestoreRelationalStatus = relationalResult.applied ? "complete" : relationalResult.status;
     if (preSnapshot) { meta.lastSnapshotAt = preSnapshot.createdAt; meta.lastSnapshotKind = preSnapshot.kind; meta.lastSnapshotStatus = "ok"; meta.lastSnapshotError = null; }
     const counts = stateCounts(state);
-    recordAudit(req, "backup.restore", { detail: `Backup de ${payload.createdAt} (${payload.radarVersion}${encrypted ? ", criptografado" : ", sem senha"}) restaurado: ${counts.platforms} site(s), ${counts.orders} pedido(s), ${counts.leads} lead(s), ${counts.users} usuário(s). Snapshot pré-restauração: ${preSnapshot ? preSnapshot.id : "não criado (confirmado pelo dono)"}. Sessões revogadas.` });
+    recordAudit(req, "backup.restore", { detail: `Backup de ${payload.createdAt} (${payload.radarVersion}${encrypted ? ", criptografado" : ", sem senha"}) restaurado: ${counts.platforms} site(s), ${counts.orders} pedido(s), ${counts.leads} lead(s), ${counts.users} usuário(s). Agenda relacional: ${relationalResult.applied ? `aplicada (${relationalResult.mode})` : `não aplicada (${relationalResult.status})`}. Snapshot pré-restauração: ${preSnapshot ? preSnapshot.id : "não criado (confirmado pelo dono)"}. Sessões revogadas.` });
     if (!await persistState()) {
       restoreState(previousSnapshot);
-      return res.status(500).json({ ok: false, error: "Não foi possível salvar a restauração. Nada foi alterado (rollback aplicado)." });
+      let note = "";
+      if (relationalResult.applied && previousRelational) {
+        try { await applyRelational(previousRelational); note = " Agenda anterior reaplicada (rollback)."; }
+        catch { note = " ATENÇÃO: não foi possível reaplicar a agenda anterior — restaure o snapshot pré-restauração."; }
+      }
+      return res.status(500).json({ ok: false, error: `Não foi possível salvar a restauração. Nada foi alterado (rollback aplicado).${note}` });
     }
     clearSessionCookies(res, req);
     res.setHeader("Cache-Control", "no-store");
     res.json({
       ok: true,
       restored: backupSummary(payload, encrypted),
+      relational: relationalResult,
       preRestoreSnapshot: preSnapshot,
-      message: "Backup restaurado. Todas as sessões foram encerradas: entre novamente. Se algo ficou errado, restaure o snapshot pré-restauração na Central.",
+      message: `Backup restaurado${relationalResult.applied ? " com a agenda relacional" : ""}. Todas as sessões foram encerradas: entre novamente.${relationalResult.note ? " " + relationalResult.note + "." : ""} Se algo ficou errado, restaure o snapshot pré-restauração na Central.`,
     });
   });
 }
@@ -1748,8 +1923,9 @@ app.post("/api/admin/backup/snapshots/:id/download", adminAuth, requirePerm("bac
     if (record.checksum !== stateChecksum(record.state)) {
       return res.status(400).json({ ok: false, error: "Checksum do snapshot não confere: snapshot corrompido, download recusado." });
     }
-    const payload = { ...buildBackupPayload(record.state, { createdAt: record.createdAt, source: `snapshot:${record.kind}` }), radarVersion: record.radarVersion };
-    recordAudit(req, "backup.snapshot.download", { detail: `Snapshot ${record.kind} de ${record.createdAt} baixado (${password ? "criptografado com senha" : "SEM SENHA, risco confirmado"}).` });
+    const payload = { ...buildBackupPayload(record.state, { createdAt: record.createdAt, source: `snapshot:${record.kind}`, relational: record.relational || null }), radarVersion: record.radarVersion };
+    res.setHeader("X-Radar-Backup-Relational", record.relational ? record.relational.status : "absent-v1");
+    recordAudit(req, "backup.snapshot.download", { detail: `Snapshot ${record.kind} de ${record.createdAt} baixado (${password ? "criptografado com senha" : "SEM SENHA, risco confirmado"}); agenda relacional ${record.relational ? record.relational.status : "ausente (snapshot antigo)"}.` });
     await persistState().catch(() => false);
     sendBackupFile(res, payload, password, "radar-snapshot");
   } catch (error) { return backupErrorResponse(res, error); }
@@ -1765,7 +1941,7 @@ app.post("/api/admin/backup/snapshots/:id/restore", adminAuth, requirePerm("back
     if (record.checksum !== stateChecksum(record.state)) {
       return res.status(400).json({ ok: false, error: "Checksum do snapshot não confere: snapshot corrompido, restauração recusada." });
     }
-    const payload = { ...buildBackupPayload(record.state, { createdAt: record.createdAt, source: `snapshot:${record.kind}` }), radarVersion: record.radarVersion };
+    const payload = { ...buildBackupPayload(record.state, { createdAt: record.createdAt, source: `snapshot:${record.kind}`, relational: record.relational || null }), radarVersion: record.radarVersion };
     const parsed = parseBackup(payload);
     return restoreWithPreSnapshot(req, res, parsed.payload, false);
   } catch (error) { return backupErrorResponse(res, error); }
@@ -1879,7 +2055,7 @@ app.get("/api/admin/central",adminAuth,requirePerm("central.view"),async(req,res
   if(!await requireStorage(res))return;
   const {central}=centralForRequest(req);
   res.setHeader("Cache-Control","no-store");
-  res.json({ok:true,version:"V21.20.5",auth:{username:req.auth.username,role:req.auth.role,siteIds:req.auth.siteIds??null},...central,note:"Valores calculados dos pedidos, reservas, pagamentos, estoque, publicações e visitas agregadas guardados pelo Radar. Período inclusivo em America/Sao_Paulo."});
+  res.json({ok:true,version:"V21.20.6",auth:{username:req.auth.username,role:req.auth.role,siteIds:req.auth.siteIds??null},...central,note:"Valores calculados dos pedidos, reservas, pagamentos, estoque, publicações e visitas agregadas guardados pelo Radar. Período inclusivo em America/Sao_Paulo."});
 });
 app.get("/api/admin/reports/sales",adminAuth,requirePerm("reports.view",req=>req.query.siteId||null),async(req,res)=>{
   if(!await requireStorage(res))return;
@@ -1887,7 +2063,7 @@ app.get("/api/admin/reports/sales",adminAuth,requirePerm("reports.view",req=>req
   const siteIds=allowedSiteIds(req.auth,siteCatalog(state).map(s=>s.id));
   const report=buildSalesReport(state,{period,siteIds,siteId:req.query.siteId||null});
   res.setHeader("Cache-Control","no-store");
-  res.json({ok:true,version:"V21.20.5",...report});
+  res.json({ok:true,version:"V21.20.6",...report});
 });
 function sendCsv(res,filename,csv){
   res.setHeader("Content-Type","text/csv; charset=utf-8");
@@ -2029,6 +2205,19 @@ function adminAuth(req,res,next){
   if(!process.env.ADMIN_PANEL_SECRET&&!(state.users||[]).length) return res.status(503).json({ok:false,error:"Painel administrativo ainda não configurado. Defina ADMIN_PANEL_SECRET no Render."});
   const auth=authenticate(req);
   if(!auth) return res.status(401).json({ok:false,error:"Sessão administrativa ausente ou expirada. Entre novamente uma vez para liberar o painel."});
+  // Auditoria cruzada V21.20.5: mutação autenticada por COOKIE com Origin de
+  // outro host é recusada (defesa CSRF além do SameSite=Lax). Bearer não é
+  // vetor CSRF; requisição sem Origin (app/curl) segue como antes.
+  if(!["GET","HEAD","OPTIONS"].includes(req.method)){
+    const origin=String(req.get("origin")||"").trim();
+    const viaCookie=Boolean(cookieValue(req,USER_SESSION_COOKIE)||cookieValue(req,ADMIN_SESSION_COOKIE));
+    if(origin&&viaCookie){
+      let originHost=null; try{originHost=new URL(origin).host.toLowerCase();}catch{originHost=null;}
+      const allowedHosts=new Set([String(req.get("host")||"").toLowerCase()]);
+      try{if(process.env.PUBLIC_BASE_URL)allowedHosts.add(new URL(process.env.PUBLIC_BASE_URL).host.toLowerCase());}catch{}
+      if(!originHost||!allowedHosts.has(originHost)) return res.status(403).json({ok:false,error:"Origem da requisição não reconhecida. Recarregue o painel e tente novamente."});
+    }
+  }
   req.auth=auth;
   res.setHeader("Cache-Control","no-store");
   return next();
@@ -2124,7 +2313,9 @@ app.post("/api/intake/orders", limitIntake, async (req,res)=>{
   if(!await requireStorage(res)) return;
   const b=req.body||{}, siteId=cleanText(b.siteId,120), name=cleanText(b.name,120), contact=cleanText(b.contact,120);
   if(!siteId||!name||!contact||!Array.isArray(b.items)||!b.items.length||b.items.length>80) return res.status(400).json({ok:false,error:"Dados do pedido incompletos."});
-  const platform=platformForSite(siteId);
+  // Auditoria cruzada V21.20.5: pedido público só em site publicado (como
+  // reservas); rascunho não recebe pedido nem baixa estoque.
+  const platform=state.publishedSites.find(x=>String(x.id)===siteId)?.platform||null;
   if(!platform) return res.status(404).json({ok:false,error:"Estabelecimento não encontrado."});
   const fulfillment=cleanText(b.fulfillment,40)||"Retirada no local";
   if(!["Entrega","Retirada no local"].includes(fulfillment)) return res.status(400).json({ok:false,error:"Modalidade de recebimento inválida."});
@@ -2806,7 +2997,7 @@ function leadsResponse(req) {
   };
   const leads = filterLeads(state.leads || [], filters);
   return {
-    ok: true, version: "V21.20.5", leads,
+    ok: true, version: "V21.20.6", leads,
     summary: leadSummary(state.leads || []),
     statuses: LEAD_STATUSES, priorities: LEAD_PRIORITIES, channels: CONTACT_CHANNELS,
     note: "Análise calculada só dos dados cadastrados/confirmados por você. \"Não informado\" não é prova de ausência. Nenhum contato é automático.",
@@ -3126,8 +3317,9 @@ async function saveSiteDomain(req, res, siteId, rawDomain) {
     }
     const conflict = findDomainConflict(domainEntries(), domain, id);
     if (conflict) {
-      const other = state.platforms.find(x => String(x.id) === String(conflict.id)) || state.publishedSites.find(x => String(x.id) === String(conflict.id))?.platform;
-      return res.status(409).json({ ok: false, error: `O domínio ${domain} já está cadastrado para outro site${other?.name ? ` (${other.name})` : ""}. Remova de lá antes de usar aqui.` });
+      // Auditoria cruzada V21.20.5: sem o nome do outro site (usuário
+      // limitado a um site não precisa saber qual é o outro cliente).
+      return res.status(409).json({ ok: false, error: `O domínio ${domain} já está cadastrado para outro site. Remova de lá antes de usar aqui.` });
     }
   }
   await withOrderMutation(async () => {
@@ -3445,4 +3637,4 @@ app.use((req,res)=>{
   if(req.path.startsWith("/api/")) return res.status(404).json({ok:false,error:"Endereço não encontrado. Confira o link e tente novamente."});
   res.status(404).type("html").send('<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Página não encontrada · Radar de Clientes</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#09111c;color:#edf2f8;font:16px/1.55 system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;padding:20px;box-sizing:border-box}main{max-width:440px;text-align:center}h1{font-size:26px;margin:0 0 10px}p{color:#aeb9c8}a{display:inline-block;margin-top:14px;background:#5d70ff;color:#fff;text-decoration:none;font-weight:700;padding:12px 20px;border-radius:11px}</style></head><body><main><h1>Página não encontrada</h1><p>O link pode estar incompleto ou a página não existe mais. Confira o endereço e tente novamente.</p><a href="/">Voltar ao início</a></main></body></html>');
 });
-app.listen(PORT,()=>console.log(`Radar backend V21.20.5 em http://localhost:${PORT}`));
+app.listen(PORT,()=>console.log(`Radar backend V21.20.6 em http://localhost:${PORT}`));

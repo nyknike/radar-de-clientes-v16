@@ -1,4 +1,4 @@
-RADAR DE CLIENTES — V21.20.5
+RADAR DE CLIENTES — V21.20.6
 
 Correções seguras da Operação de Validação da V21.20.4, sem mudar o
 design (style.css idêntico): arquivos internos fora do alcance público,

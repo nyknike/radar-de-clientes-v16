@@ -1,0 +1,34 @@
+V21.20.6 — BACKUP V2 COM AGENDA RELACIONAL (local, aguardando o "sobe")
+
+- lib/backup.js (+ cópia raiz): formato v2 com pacote relacional
+  (radar_reservations, radar_booking_slots, radar_booking_tables,
+  radar_inventory_movements), colunas por allowlist, limites por tabela,
+  checksum relacional próprio, metadados relacionais autenticados no GCM
+  (AAD), status complete/partial/unavailable honesto, v1 continua aceito.
+- server.js: captura paginada das tabelas na exportação e no snapshot;
+  header X-Radar-Backup-Relational; status/health/Central com cobertura do
+  último backup/snapshot; prévia com contagens e avisos por tabela;
+  restauração relacional só com pacote completo (RPC transacional quando o
+  SQL estiver rodado; senão REST com rollback compensatório); parcial/v1
+  preserva a agenda atual; indicadores de backup não voltam no tempo.
+- app.js/index.html: Central mostra agenda nos contadores, alerta se o
+  último backup/snapshot saiu sem agenda completa e avisa no download.
+- supabase-v21.20.6.sql (novo, NÃO executado): coluna relational nos
+  snapshots, kind catch-up no check, RPC radar_restore_relational_backup.
+- test/backup-relacional-v21206.test.js (novo, 6 testes): unidade v2,
+  exportar→apagar→restaurar com retorno conferido, parcial sem apagar
+  agenda, rollback em falha, RPC transacional + snapshot com agenda,
+  degradação sem coluna + v1 + anti-lockout.
+- Versão atualizada (server/app/admin/publishing/package/VERSION);
+  style.css idêntico; preços intocados; nenhuma funcionalidade removida.
+- Segurança integrada (auditoria cruzada da etapa V21.20.5, 2027-01-01;
+  correções achadas depois do deploy da V21.20.5 e aplicadas só
+  localmente lá — entram nesta versão): demonstração exige id exato
+  (prefixo de 1 caractere aprovava venda alheia — ALTA) e pipeline
+  completo só com leads.manage; demo/register não sequestra venda de
+  outro site (409 — ALTA); rascunho não publicado não é público nem
+  recebe pedido; conflito de domínio sem nome do outro cliente; logout
+  invalida cópia do cookie do segredo (época de sessão); troca de senha
+  com throttle (5 erradas = 429); mutação por cookie com Origin de
+  outro host = 403 (CSRF além do SameSite=Lax). Regressão em
+  test/validacao-v21205.test.js (15 testes); suíte completa 168/168.
