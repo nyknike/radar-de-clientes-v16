@@ -1,6 +1,6 @@
 {
   "name": "radar-de-clientes-backend",
-  "version": "21.20.3",
+  "version": "21.20.4",
   "private": true,
   "type": "module",
   "scripts": {

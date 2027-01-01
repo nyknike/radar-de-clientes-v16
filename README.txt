@@ -1,12 +1,15 @@
-RADAR DE CLIENTES — V21.20.3
+RADAR DE CLIENTES — V21.20.4
 
-Acabamento profissional cirúrgico sobre a V21.20.1: compartilhamento
-(OG/Twitter/favicon) e acessibilidade do site do cliente, rodapé
-discreto, modal de acesso em tela estreita, alerta de backup e
-tamanho do estado na Central, robots/sitemap, 404 amigável e health
-sem detalhe interno. Consulte README-V21.20.3.txt e
-OPERACAO-E-VENDA.txt (rotina do dono, o que prometer/não prometer e
-checklist de entrega). Sem SQL novo; republicar sites para valer.
+Confiabilidade do backup sobre a V21.20.3: snapshot de recuperação
+(catch-up) ao acordar quando o último tem mais de 24h, idade/atraso
+do snapshot e do backup baixado no /api/health e alerta de snapshot
+atrasado na Central. Código sozinho não impede pausa do Supabase nem
+sono do Render no plano grátis — monitoramento regular ou infra paga
+continuam sendo a parte externa. Consulte README-V21.20.4.txt e
+OPERACAO-E-VENDA.txt. Sem SQL novo; republicar sites para valer.
+
+Base V21.20.3 — domínio automático; V21.20.2 — acabamento
+profissional; V21.20.1 — backup e segurança.
 
 Base V21.20.1 — backup e segurança sobre a Central de gerenciamento (V21.20.0): backup
 completo criptografado para baixar e guardar fora do Supabase, restauração

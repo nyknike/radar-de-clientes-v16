@@ -1,0 +1,19 @@
+V21.20.4 — CONFIABILIDADE DO BACKUP
+====================================
+
+- Snapshot catch-up: devido por idade (>24h ou nunca), não só por dia
+  de calendário; avaliado na subida, de hora em hora, no status do
+  backup e em requisições normais/health, sempre em segundo plano e
+  uma vez por vez (flag + trava de mutação).
+- Erro de snapshot registrado em backupMeta com backoff de 1h antes
+  de tentar de novo (sem loop em rajada de requisições).
+- /api/health e status do backup expõem snapshotAgeHours,
+  snapshotStale, exportAgeDays e exportStale (sem segredo/host).
+- Central: alerta combinado de snapshot atrasado (>24h/nunca) e de
+  backup baixado (nunca/7+ dias), reaproveitando o alerta existente.
+- lib/backup.js: snapshotHealth() puro e testável; cópia da raiz
+  (backup.js) sincronizada para deploy achatado.
+- Versão V21.20.4 nos arquivos principais; design e style.css
+  intactos; sem SQL novo e sem variável obrigatória nova.
+- Testes novos em test/snapshot-catchup.test.js (catch-up 1x sem
+  duplicar simultâneo, backoff sem loop, health stale, preço 49,90).

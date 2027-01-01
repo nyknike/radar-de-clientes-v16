@@ -186,9 +186,9 @@ async function call(method, url, body, headers = admin) {
   return { status: r.status, data: await r.json().catch(() => ({})) };
 }
 
-test("HTTP: health V21.20.3 com resumo do domínio automático sem segredo", async () => {
+test("HTTP: health V21.20.4 com resumo do domínio automático sem segredo", async () => {
   const health = await (await fetch(`${base}/api/health`)).json();
-  assert.equal(health.version, "V21.20.3");
+  assert.equal(health.version, "V21.20.4");
   assert.equal(health.domainsAuto.configured, true);
   assert.equal(health.domainsAuto.provider, "cloudflare");
   assert.equal(JSON.stringify(health).includes("token-mock"), false);

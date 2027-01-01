@@ -46,7 +46,7 @@ const { LEAD_STATUSES, LEAD_PRIORITIES, CONTACT_CHANNELS, normalizeLead, findDup
 const authModule = await importWithRootFallback("./lib/auth.js", "./auth.js", "de usuários e permissões");
 const { ROLES, ROLE_LABELS, ACTIONS, PERMISSIONS, can, allowedSiteIds, hashPassword, verifyPassword, verifyPasswordOrDummy, passwordPolicyError, normalizeUsername, normalizeSiteIds, publicUser, newSessionToken, sessionTokenHash, sessionIsValid, createLoginThrottle, timingSafeStringEqual, generateRecoveryCodes, recoveryCodeHash, recoveryCodeMatches } = authModule;
 const backupModule = await importWithRootFallback("./lib/backup.js", "./backup.js", "de backup e restauração");
-const { RADAR_VERSION, SNAPSHOT_RETENTION, BackupError, buildBackupPayload, encryptBackupPayload, parseBackup, backupSummary, stateCounts, stateChecksum } = backupModule;
+const { RADAR_VERSION, SNAPSHOT_RETENTION, BackupError, buildBackupPayload, encryptBackupPayload, parseBackup, backupSummary, stateCounts, stateChecksum, snapshotHealth } = backupModule;
 const { securityHeaders } = await importWithRootFallback("./lib/security.js", "./security.js", "de headers de segurança");
 const reportsModule = await importWithRootFallback("./lib/reports.js", "./reports.js", "de relatórios da central");
 const { parsePeriod, buildCentral, buildSalesReport, salesReportCsv, sitesReportCsv, siteCatalog, todayLocal } = reportsModule;
@@ -77,6 +77,10 @@ app.use((error,req,res,next)=>{
 });
 // Pedidos são enviados por sites públicos, inclusive páginas estáticas hospedadas fora do domínio do Radar.
 app.use((req,res,next)=>{if(req.path==="/api/public/site-visit"||req.path==="/api/intake/orders"||req.path==="/api/public/payment-options"||/^\/api\/public\/orders\/[^/]+\/(payment|payment-status)$/.test(req.path)){res.setHeader("Access-Control-Allow-Origin","*");res.setHeader("Access-Control-Allow-Methods","POST, OPTIONS");res.setHeader("Access-Control-Allow-Headers","Content-Type");if(req.method==="OPTIONS")return res.sendStatus(204);}next();});
+// V21.20.4: qualquer requisição normal (inclusive o ping de monitoramento
+// que acorda o serviço) avalia o snapshot atrasado em segundo plano.
+// Nunca bloqueia a resposta: só agenda a checagem e segue.
+app.use((req,res,next)=>{ triggerSnapshotCheckOnRequest(); next(); });
 app.use((req,res,next)=>{ if(req.path==="/"||req.path==="/index.html"||(req.path.startsWith("/demo/")||req.path.startsWith("/site/"))||req.path.endsWith(".js")||req.path.endsWith(".css")){res.setHeader("Cache-Control","no-store, no-cache, must-revalidate, proxy-revalidate");res.setHeader("Pragma","no-cache");res.setHeader("Expires","0");} next(); });
 
 // V18.0.0: o banco remoto é obrigatório em produção. O arquivo local é apenas
@@ -727,14 +731,15 @@ app.post("/api/ai/generate-image", adminAuth, requirePerm("ai.use"), async (req,
 
 app.get("/api/health", async (_req,res)=>{
   await stateReady;
+  triggerSnapshotCheckOnRequest(); // V21.20.4: catch-up em segundo plano, sem travar o health
   if(isProduction && !storage.connected && Date.now()-lastRemoteAttemptAt>20000) await loadRemoteState();
-  res.status(200).json({ok:true,version:"V21.20.3",persistentStorage:storage.connected,storage:{configured:storage.configured,connected:storage.connected,error:storage.connected?null:storage.error,checkedAt:storage.checkedAt},integrations:cfg,payments:{enabled:credentialsKeyConfigured(),encryptionConfigured:credentialsKeyConfigured(),connectedSites:Object.keys(state.paymentConfigs||{}).length},publishing:{generatorVersion:GENERATOR_VERSION,cloudflareConfigured:Boolean(process.env.CLOUDFLARE_API_TOKEN&&process.env.CLOUDFLARE_ACCOUNT_ID),publishedSites:state.publishedSites.length,customDomains:domainEntries().length,domainsActive:Object.values(state.publishing||{}).filter(x=>x?.customDomain&&x?.domainStatus==="ativo").length,autoRepublishSites:Object.values(state.publishing||{}).filter(x=>x?.autoRepublish===true).length},domainsAuto:{configured:registrarConfig().configured,provider:registrarConfig().provider,provisioned:Object.values(state.publishing||{}).filter(x=>x?.domainAutomation?.domain).length,expiringSoon:Object.values(state.publishing||{}).filter(x=>expiryAlert(x?.domainAutomation?.expiresAt)).length},leads:leadSummary(state.leads||[]),backup:{snapshotsMode:snapshotMode(),snapshotsAvailable:snapshotMode()==="local"?true:snapshotTableState.available,lastSnapshotAt:state.backupMeta?.lastSnapshotAt||null,lastSnapshotStatus:state.backupMeta?.lastSnapshotStatus||null,lastExportAt:state.backupMeta?.lastExportAt||null}});
+  res.status(200).json({ok:true,version:"V21.20.4",persistentStorage:storage.connected,storage:{configured:storage.configured,connected:storage.connected,error:storage.connected?null:storage.error,checkedAt:storage.checkedAt},integrations:cfg,payments:{enabled:credentialsKeyConfigured(),encryptionConfigured:credentialsKeyConfigured(),connectedSites:Object.keys(state.paymentConfigs||{}).length},publishing:{generatorVersion:GENERATOR_VERSION,cloudflareConfigured:Boolean(process.env.CLOUDFLARE_API_TOKEN&&process.env.CLOUDFLARE_ACCOUNT_ID),publishedSites:state.publishedSites.length,customDomains:domainEntries().length,domainsActive:Object.values(state.publishing||{}).filter(x=>x?.customDomain&&x?.domainStatus==="ativo").length,autoRepublishSites:Object.values(state.publishing||{}).filter(x=>x?.autoRepublish===true).length},domainsAuto:{configured:registrarConfig().configured,provider:registrarConfig().provider,provisioned:Object.values(state.publishing||{}).filter(x=>x?.domainAutomation?.domain).length,expiringSoon:Object.values(state.publishing||{}).filter(x=>expiryAlert(x?.domainAutomation?.expiresAt)).length},leads:leadSummary(state.leads||[]),backup:{snapshotsMode:snapshotMode(),snapshotsAvailable:snapshotMode()==="local"?true:snapshotTableState.available,lastSnapshotStatus:state.backupMeta?.lastSnapshotStatus||null,...snapshotHealth(state.backupMeta)}});
 });
 
 // Status público mostra apenas se variáveis existem; nunca devolve valores secretos.
 app.get("/api/integrations/status", (_req,res)=>{
   res.setHeader("Cache-Control", "no-store");
-  res.json({ok:true,version:"V21.20.3",integrations:getIntegrationStatus()});
+  res.json({ok:true,version:"V21.20.4",integrations:getIntegrationStatus()});
 });
 
 // O servidor é a fonte compartilhada dos dados entre dispositivos.
@@ -916,7 +921,7 @@ app.put("/api/public-sites/:id", adminAuth, requirePerm("sites.publish",siteFrom
 });
 app.get("/api/public-status", async (_req,res)=>{
   if(!await requireStorage(res)) return;
-  res.json({ok:true,version:"V21.20.3",persistentStorage:storage.connected,sales:state.sales.length,platforms:state.platforms.length,publishedSites:state.publishedSites.length});
+  res.json({ok:true,version:"V21.20.4",persistentStorage:storage.connected,sales:state.sales.length,platforms:state.platforms.length,publishedSites:state.publishedSites.length});
 });
 
 app.post("/api/demo/:id/event", async (req,res)=>{
@@ -1472,21 +1477,53 @@ async function createSnapshot(kind, createdBy) {
   return snapshotSummary(record);
 }
 let dailySnapshotRunning = false;
+// V21.20.4 — snapshot de recuperação (catch-up): o diário por dia de
+// calendário não roda enquanto o serviço dorme (plano grátis), então ao
+// acordar o último snapshot pode ter dias. Agora o snapshot automático é
+// devido quando o dia mudou OU o último tem mais de 24h (ou nunca houve),
+// e a avaliação acontece na subida, no intervalo, no status do backup e
+// em requisições normais/health (em segundo plano, sem travar pedido,
+// reserva ou a resposta). Uma única execução por vez (flag + trava de
+// mutação); erro fica registrado e só tenta de novo após o backoff.
+const snapshotRetryBackoffMs = Math.max(0, Number(process.env.RADAR_SNAPSHOT_RETRY_BACKOFF_MS ?? 60 * 60 * 1000) || 0);
+function snapshotDue() {
+  const meta = backupMeta();
+  const health = snapshotHealth(meta);
+  const dailyDue = meta.lastDailySnapshotDay !== todayLocal();
+  if (!dailyDue && !health.snapshotStale) return null;
+  if (meta.lastSnapshotStatus === "erro" && meta.lastSnapshotAttemptAt) {
+    const attemptAge = Date.now() - Date.parse(meta.lastSnapshotAttemptAt);
+    if (Number.isFinite(attemptAge) && attemptAge < snapshotRetryBackoffMs) return null;
+  }
+  return health.snapshotStale ? "catch-up" : "daily";
+}
 async function maybeDailySnapshot() {
   if (dailySnapshotRunning || snapshotMode() === "unavailable") return;
-  const day = todayLocal();
-  if (backupMeta().lastDailySnapshotDay === day) return;
+  if (!snapshotDue()) return;
   dailySnapshotRunning = true;
   try {
     await withOrderMutation(async () => {
-      if (backupMeta().lastDailySnapshotDay === day) return;
+      const kind = snapshotDue();
+      if (!kind) return;
       try {
-        await createSnapshot("daily", "automático (diário)");
-        backupMeta().lastDailySnapshotDay = day;
-      } catch { /* erro já registrado em backupMeta; tenta de novo no próximo ciclo */ }
+        await createSnapshot(kind, kind === "catch-up" ? "automático (recuperação ao acordar)" : "automático (diário)");
+        backupMeta().lastDailySnapshotDay = todayLocal();
+      } catch { /* erro já registrado em backupMeta; nova tentativa só após o backoff */ }
       await persistState().catch(() => false);
     });
   } finally { dailySnapshotRunning = false; }
+}
+// Avaliação disparada por requisição: no máximo uma a cada intervalo e
+// só depois do atraso inicial de subida (o mesmo do snapshot diário),
+// para o ping que acorda o serviço não virar rajada nem travar resposta.
+const snapshotRequestCheckMs = Math.max(0, Number(process.env.RADAR_SNAPSHOT_REQUEST_CHECK_MS ?? 60000) || 0);
+const snapshotArmedAt = Date.now() + Math.max(0, Number(process.env.RADAR_BACKUP_DAILY_DELAY_MS ?? 30000) || 0);
+let lastSnapshotRequestCheckAt = 0;
+function triggerSnapshotCheckOnRequest() {
+  const now = Date.now();
+  if (now < snapshotArmedAt || now - lastSnapshotRequestCheckAt < snapshotRequestCheckMs) return;
+  lastSnapshotRequestCheckAt = now;
+  stateReady.then(() => maybeDailySnapshot()).catch(() => {});
 }
 const dailyCheckMs = Math.max(1000, Number(process.env.RADAR_BACKUP_DAILY_CHECK_MS) || 60 * 60 * 1000);
 setInterval(() => { maybeDailySnapshot().catch(() => {}); }, dailyCheckMs).unref?.();
@@ -1540,6 +1577,7 @@ app.get("/api/admin/backup/status", adminAuth, requirePerm("backup.manage"), asy
     ok: true, version: RADAR_VERSION,
     snapshots: { mode, available, reason, retention: SNAPSHOT_RETENTION },
     meta: { ...backupMeta() },
+    health: snapshotHealth(backupMeta()),
     counts: stateCounts(state),
     stateBytes: Buffer.byteLength(snapshotState(), "utf8"),
     warning: "O backup contém usuários (hash de senha), credenciais Mercado Pago criptografadas, leads e dados de clientes. Guarde o arquivo em local seguro, nunca compartilhe, e guarde a senha separada do arquivo.",
@@ -1792,7 +1830,7 @@ app.get("/api/admin/central",adminAuth,requirePerm("central.view"),async(req,res
   if(!await requireStorage(res))return;
   const {central}=centralForRequest(req);
   res.setHeader("Cache-Control","no-store");
-  res.json({ok:true,version:"V21.20.3",auth:{username:req.auth.username,role:req.auth.role,siteIds:req.auth.siteIds??null},...central,note:"Valores calculados dos pedidos, reservas, pagamentos, estoque, publicações e visitas agregadas guardados pelo Radar. Período inclusivo em America/Sao_Paulo."});
+  res.json({ok:true,version:"V21.20.4",auth:{username:req.auth.username,role:req.auth.role,siteIds:req.auth.siteIds??null},...central,note:"Valores calculados dos pedidos, reservas, pagamentos, estoque, publicações e visitas agregadas guardados pelo Radar. Período inclusivo em America/Sao_Paulo."});
 });
 app.get("/api/admin/reports/sales",adminAuth,requirePerm("reports.view",req=>req.query.siteId||null),async(req,res)=>{
   if(!await requireStorage(res))return;
@@ -1800,7 +1838,7 @@ app.get("/api/admin/reports/sales",adminAuth,requirePerm("reports.view",req=>req
   const siteIds=allowedSiteIds(req.auth,siteCatalog(state).map(s=>s.id));
   const report=buildSalesReport(state,{period,siteIds,siteId:req.query.siteId||null});
   res.setHeader("Cache-Control","no-store");
-  res.json({ok:true,version:"V21.20.3",...report});
+  res.json({ok:true,version:"V21.20.4",...report});
 });
 function sendCsv(res,filename,csv){
   res.setHeader("Content-Type","text/csv; charset=utf-8");
@@ -2696,7 +2734,7 @@ function leadsResponse(req) {
   };
   const leads = filterLeads(state.leads || [], filters);
   return {
-    ok: true, version: "V21.20.3", leads,
+    ok: true, version: "V21.20.4", leads,
     summary: leadSummary(state.leads || []),
     statuses: LEAD_STATUSES, priorities: LEAD_PRIORITIES, channels: CONTACT_CHANNELS,
     note: "Análise calculada só dos dados cadastrados/confirmados por você. \"Não informado\" não é prova de ausência. Nenhum contato é automático.",
@@ -3309,4 +3347,4 @@ app.use((req,res)=>{
   if(req.path.startsWith("/api/")) return res.status(404).json({ok:false,error:"Endereço não encontrado. Confira o link e tente novamente."});
   res.status(404).type("html").send('<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Página não encontrada · Radar de Clientes</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#09111c;color:#edf2f8;font:16px/1.55 system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;padding:20px;box-sizing:border-box}main{max-width:440px;text-align:center}h1{font-size:26px;margin:0 0 10px}p{color:#aeb9c8}a{display:inline-block;margin-top:14px;background:#5d70ff;color:#fff;text-decoration:none;font-weight:700;padding:12px 20px;border-radius:11px}</style></head><body><main><h1>Página não encontrada</h1><p>O link pode estar incompleto ou a página não existe mais. Confira o endereço e tente novamente.</p><a href="/">Voltar ao início</a></main></body></html>');
 });
-app.listen(PORT,()=>console.log(`Radar backend V21.20.3 em http://localhost:${PORT}`));
+app.listen(PORT,()=>console.log(`Radar backend V21.20.4 em http://localhost:${PORT}`));

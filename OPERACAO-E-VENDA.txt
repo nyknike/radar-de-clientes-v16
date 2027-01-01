@@ -12,7 +12,10 @@ ROTINA SEMANAL DO DONO (10 minutos)
    último download tem 7+ dias ou nunca foi feito.
 2. Conferir os snapshots automáticos (último snapshot ok) e o
    tamanho do estado; se passar de 20 MB, arquivar pedidos/leads
-   antigos.
+   antigos. A Central avisa se o snapshot passar de 24h sem rodar
+   (serviço dormindo no plano grátis): abrir o Radar acorda o
+   serviço e o snapshot se recupera sozinho. O /api/health mostra
+   backup.snapshotStale para monitoramento.
 3. Republicar em lote os sites publicados quando sair versão nova
    (site antigo continua com o HTML antigo até republicar).
 4. Olhar a Central: pedidos, reservas, pagamentos e visitas da
