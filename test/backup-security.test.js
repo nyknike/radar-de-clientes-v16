@@ -89,7 +89,7 @@ test("backup sem senha: checksum, versão incompatível e estrutura recusados", 
   const old = buildBackupPayload(seedState());
   old.radarVersion = "V21.20.0";
   assert.equal(parseBackup(old).payload.radarVersion, "V21.20.0");
-  assert.equal(RADAR_VERSION, "V21.20.4");
+  assert.equal(RADAR_VERSION, "V21.20.5");
 });
 
 // --- Unidade: headers e códigos de recuperação ------------------------------
@@ -198,10 +198,10 @@ test.before(async () => {
   }
 });
 
-test("HTTP: health V21.20.4 e headers em painel, API e site gerado", async () => {
+test("HTTP: health V21.20.5 e headers em painel, API e site gerado", async () => {
   const healthRes = await fetch(`${main.url}/api/health`);
   const health = await healthRes.json();
-  assert.equal(health.version, "V21.20.4");
+  assert.equal(health.version, "V21.20.5");
   assert.equal(health.backup.snapshotsMode, "local");
   for (const url of ["/api/health", "/", "/site/site1", "/style.css", "/api/admin/central"]) {
     const r = await fetch(main.url + url);
@@ -376,7 +376,7 @@ test("HTTP: snapshot automático em ambiente local (primeiro vira catch-up)", as
   const daily = await startServer({ RADAR_BACKUP_DAILY_DELAY_MS: "100" }, seedState());
   const found = await waitFor(async () => {
     const list = await call(daily.url, "GET", "/api/admin/backup/snapshots");
-    // V21.20.4: sem snapshot anterior (ou >24h), o automático é catch-up.
+    // V21.20.5: sem snapshot anterior (ou >24h), o automático é catch-up.
     return list.data.snapshots?.find(s => s.kind === "daily" || s.kind === "catch-up");
   });
   assert.ok(found, "snapshot automático criado sem intervenção");

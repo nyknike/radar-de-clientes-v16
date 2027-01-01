@@ -270,15 +270,25 @@ export function leadDedupeKeys(lead) {
   if (host) keys.push(`${name}|site:${host}`);
   const handle = instagramHandle(lead.instagram);
   if (handle) keys.push(`${name}|ig:${handle}`);
+  const email = cleanText(lead.email, 180).toLowerCase();
+  if (email) keys.push(`${name}|email:${email}`);
   if (!keys.length) keys.push(`${name}|nome`);
   return keys;
 }
 export function findDuplicateLead(leads, candidate, excludeId = "") {
-  const candidateKeys = new Set(leadDedupeKeys(candidate));
-  if (!candidateKeys.size) return null;
+  const candidateName = normalizeKeyText(candidate?.name);
+  if (!candidateName) return null;
+  const contactKeys = lead => leadDedupeKeys(lead).filter(key => !key.endsWith("|nome"));
+  const candidateContacts = new Set(contactKeys(candidate));
   for (const lead of Array.isArray(leads) ? leads : []) {
     if (excludeId && String(lead.id) === String(excludeId)) continue;
-    if (leadDedupeKeys(lead).some(key => candidateKeys.has(key))) return lead;
+    if (normalizeKeyText(lead?.name) !== candidateName) continue;
+    const leadContacts = contactKeys(lead);
+    // V21.20.5: mesmo nome e um dos lados sem contato = duplicado (antes
+    // escapava). Mesmo nome com contatos diferentes dos dois lados NÃO
+    // funde: podem ser empresas distintas (filiais/homônimas).
+    if (!candidateContacts.size || !leadContacts.length) return lead;
+    if (leadContacts.some(key => candidateContacts.has(key))) return lead;
   }
   return null;
 }
@@ -349,7 +359,9 @@ function headerMapping(cells) {
   const mapping = cells.map(cell => HEADER_ALIASES[normalizeKeyText(cell)] || null);
   const known = mapping.filter(Boolean).length;
   const hasName = mapping.includes("name");
-  return known >= 2 && hasName ? mapping : null;
+  // V21.20.5: cabeçalho de 1 coluna (nome/empresa) também é cabeçalho —
+  // não vira lead chamado "nome".
+  return hasName && (known >= 2 || cells.length === 1) ? mapping : null;
 }
 function rowToLeadInput(cells, mapping) {
   const input = {};

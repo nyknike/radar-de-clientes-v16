@@ -144,9 +144,9 @@ test.before(async () => {
   });
 });
 
-test("HTTP: health V21.20.4 sem host nem código cru", async () => {
+test("HTTP: health V21.20.5 sem host nem código cru", async () => {
   const health = await (await fetch(`${main.url}/api/health`)).json();
-  assert.equal(health.version, "V21.20.4");
+  assert.equal(health.version, "V21.20.5");
   assert.equal(health.ok, true);
   assert.equal("host" in health.storage, false);
   assert.equal("failureCode" in health.storage, false);
@@ -190,7 +190,7 @@ test("HTTP: status do backup traz tamanho do estado (só dono)", async () => {
   const r = await fetch(`${main.url}/api/admin/backup/status`, { headers });
   assert.equal(r.status, 200);
   const data = await r.json();
-  assert.equal(data.version, "V21.20.4");
+  assert.equal(data.version, "V21.20.5");
   assert.ok(Number.isInteger(data.stateBytes) && data.stateBytes > 0);
   const anon = await fetch(`${main.url}/api/admin/backup/status`);
   assert.equal(anon.status, 401);

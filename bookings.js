@@ -37,16 +37,52 @@ const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 export function isValidBookingDateTime(date, time) {
   if (!DATE_RE.test(String(date || "")) || !TIME_RE.test(String(time || ""))) return false;
-  const parsed = new Date(`${date}T${time}:00`);
-  return !Number.isNaN(+parsed) && parsed.toISOString().slice(0, 10) !== "Invalid Date".slice(0, 10);
+  // V21.20.5: data inexistente (ex.: 2027-02-31) é recusada — o Date do JS
+  // rolaria para março em silêncio.
+  const [y, m, d] = String(date).split("-").map(Number);
+  const check = new Date(Date.UTC(y, m - 1, d));
+  return check.getUTCFullYear() === y && check.getUTCMonth() === m - 1 && check.getUTCDate() === d;
+}
+
+// V21.20.5: o horário do slot é o horário de parede do estabelecimento
+// (America/Sao_Paulo por padrão; RADAR_TIMEZONE troca), nunca o fuso do
+// processo — servidor em UTC não pode cortar a reserva do mesmo dia.
+export function radarTimezone(env = process.env) {
+  const tz = String(env?.RADAR_TIMEZONE || "").trim() || "America/Sao_Paulo";
+  try { new Intl.DateTimeFormat("en-US", { timeZone: tz }); return tz; }
+  catch { return "America/Sao_Paulo"; }
+}
+function zonedParts(date, timeZone) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone, year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+  }).formatToParts(date);
+  const get = type => Number(parts.find(x => x.type === type)?.value);
+  return { y: get("year"), m: get("month"), d: get("day"), h: get("hour") % 24, min: get("minute"), s: get("second") };
+}
+// Instante UTC correspondente a date+time no fuso dado (duas passadas p/ DST).
+export function zonedDateTimeToUtc(date, time, timeZone = radarTimezone()) {
+  const [y, m, d] = String(date).split("-").map(Number);
+  const [h, min] = String(time).split(":").map(Number);
+  let guess = Date.UTC(y, m - 1, d, h, min);
+  for (let i = 0; i < 2; i++) {
+    const p = zonedParts(new Date(guess), timeZone);
+    const asUtc = Date.UTC(p.y, p.m - 1, p.d, p.h, p.min, p.s);
+    guess += Date.UTC(y, m - 1, d, h, min) - asUtc;
+  }
+  return new Date(guess);
+}
+export function todayInTimezone(now = new Date(), timeZone = radarTimezone()) {
+  const p = zonedParts(now, timeZone);
+  return `${p.y}-${String(p.m).padStart(2, "0")}-${String(p.d).padStart(2, "0")}`;
 }
 
 // Janela de reserva: passado, antecedência mínima e limite de dias à frente.
 // `now` é injetável para teste determinístico.
-export function bookingWindowCheck(settings, date, time, now = new Date()) {
+export function bookingWindowCheck(settings, date, time, now = new Date(), timeZone = radarTimezone()) {
   const limits = normalizeBookingSettings(settings);
   if (!isValidBookingDateTime(date, time)) return { ok: false, error: "Data ou horário inválido." };
-  const when = new Date(`${date}T${time}:00`);
+  const when = zonedDateTimeToUtc(date, time, timeZone);
   const diffMs = when.getTime() - now.getTime();
   if (diffMs < 0) return { ok: false, error: "Este horário já passou. Escolha uma data e horário futuros." };
   if (limits.minAdvanceMinutes > 0 && diffMs < limits.minAdvanceMinutes * 60000) {

@@ -8,13 +8,13 @@ import { snapshotHealth, RADAR_VERSION } from "../lib/backup.js";
 import { validateMenuOrder } from "../lib/order-utils.js";
 import { todayLocal } from "../lib/reports.js";
 
-// V21.20.4 — Snapshot catch-up ao acordar, health honesto e backoff.
+// V21.20.5 — Snapshot catch-up ao acordar, health honesto e backoff.
 // Sem rede externa: servidor local, snapshots em arquivos locais.
 const SECRET = "segredo-teste-204";
 
 test("snapshotHealth: idade, atraso >24h, nunca feito e export >7 dias", () => {
   const now = Date.parse("2027-01-01T12:00:00.000Z");
-  assert.equal(RADAR_VERSION, "V21.20.4");
+  assert.equal(RADAR_VERSION, "V21.20.5");
   const fresh = snapshotHealth({ lastSnapshotAt: "2027-01-01T06:00:00.000Z", lastExportAt: "2026-12-30T12:00:00.000Z" }, now);
   assert.equal(fresh.snapshotAgeHours, 6);
   assert.equal(fresh.snapshotStale, false);
@@ -58,10 +58,12 @@ const servers = [];
 async function startServer(seed) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "radar-204-"));
   fs.writeFileSync(path.join(dir, "radar-state.json"), JSON.stringify(seed));
-  const port = 20400 + Math.floor(Math.random() * 800);
+  const port = 22100 + Math.floor(Math.random() * 800); // faixa sem sobreposição com backup-security (20100+)
   const proc = spawn(process.execPath, ["server.js"], {
     cwd: new URL("..", import.meta.url).pathname,
+    // V21.20.5: nunca vazar Supabase do shell para o servidor de teste.
     env: { ...process.env, PORT: String(port), DATA_DIR: dir, NODE_ENV: "development",
+      SUPABASE_URL: "", SUPABASE_SERVICE_ROLE_KEY: "",
       ADMIN_PANEL_SECRET: SECRET, OPENROUTER_API_KEY: "",
       RADAR_BACKUP_DAILY_DELAY_MS: "0", RADAR_SNAPSHOT_REQUEST_CHECK_MS: "0" },
     stdio: ["ignore", "pipe", "pipe"],
@@ -103,7 +105,7 @@ test("HTTP: catch-up dispara 1x ao acordar, sem duplicar em requisições simult
   }));
   const healths = await Promise.all(Array.from({ length: 10 }, () => fetch(`${srv.url}/api/health`).then(r => r.json())));
   for (const health of healths) {
-    assert.equal(health.version, "V21.20.4");
+    assert.equal(health.version, "V21.20.5");
     assert.equal(typeof health.backup.snapshotStale, "boolean");
     assert.equal(health.backup.exportStale, true);
     assert.equal(JSON.stringify(health).includes("supabase.co"), false, "health sem host do banco");

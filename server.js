@@ -40,7 +40,7 @@ const { preserveExplicitPrice } = await importWithRootFallback("./lib/site-build
 const { validateMenuOrder, normalizeMenuText } = await importWithRootFallback("./lib/order-utils.js", "./order-utils.js", "de pedidos");
 const paymentsModule = await importWithRootFallback("./lib/payments.js", "./payments.js", "de pagamentos");
 const { sanitizeAiPatch } = await importWithRootFallback("./lib/editor.js", "./editor.js", "do editor");
-const { normalizeBookingSettings, bookingWindowCheck, validateReservationPeople, buildDayCalendar } = await importWithRootFallback("./lib/bookings.js", "./bookings.js", "de reservas");
+const { normalizeBookingSettings, bookingWindowCheck, validateReservationPeople, buildDayCalendar, todayInTimezone } = await importWithRootFallback("./lib/bookings.js", "./bookings.js", "de reservas");
 const leadsModule = await importWithRootFallback("./lib/leads.js", "./leads.js", "do Radar comercial (leads)");
 const { LEAD_STATUSES, LEAD_PRIORITIES, CONTACT_CHANNELS, normalizeLead, findDuplicateLead, importLeads, analyzeLead, enrichLead, filterLeads, leadSummary, validateContact, applyContact, applyStatusChange, leadToSiteDraft, buildLeadAiData, sanitizeAiLeadSummary } = leadsModule;
 const authModule = await importWithRootFallback("./lib/auth.js", "./auth.js", "de usuários e permissões");
@@ -53,16 +53,26 @@ const { parsePeriod, buildCentral, buildSalesReport, salesReportCsv, sitesReport
 const { GENERATOR_VERSION, normalizeDomain, domainCanonicalKey, hostMatchesDomain, findDomainConflict, dnsInstructions, verifyDomain, stampPublication, normalizePublishTrigger, sitePublishSummary } = await importWithRootFallback("./lib/publishing.js", "./publishing.js", "de publicação/domínios");
 const registrarModule = await importWithRootFallback("./lib/registrar.js", "./registrar.js", "do domínio automático");
 const { registrarConfig, publicRegistrarStatus, createRegistrarClient, provisionDomain, validateRegistrableDomain, publicDomainAutomation, expiryAlert, RegistrarError } = registrarModule;
-const { parseCredentialsKey, credentialsKeyConfigured, encryptSecret, decryptSecret, maskSecret, publicPaymentConfig, buildExternalReference, parseExternalReference, mapMercadoPagoStatus, verifyWebhookSignature, createMercadoPagoClient, MercadoPagoError } = paymentsModule;
+const { parseCredentialsKey, credentialsKeyConfigured, encryptSecret, decryptSecret, maskSecret, publicPaymentConfig, buildExternalReference, parseExternalReference, mapMercadoPagoStatus, verifyWebhookSignature, createMercadoPagoClient, MercadoPagoError, paymentIdempotencyKey } = paymentsModule;
 const execFileAsync = promisify(execFile);
 
 const app = express();
+// V21.20.5: atrás do proxy confiável (Render), req.ip é o IP real do
+// cliente (1 hop de X-Forwarded-For) — sem isso, rate-limit de intake e
+// throttle de login viravam um balde global e um atacante trancava o dono.
+// RADAR_TRUST_PROXY=0 desliga (use se o servidor ficar exposto direto, sem
+// proxy na frente: aí X-Forwarded-For seria forjável pelo cliente);
+// número N = N hops confiáveis.
+const trustProxyEnv = String(process.env.RADAR_TRUST_PROXY ?? "").trim().toLowerCase();
+const trustProxyHops = ["0", "false", "off", "no"].includes(trustProxyEnv) ? false
+  : (/^\d+$/.test(trustProxyEnv) ? Math.min(10, Number(trustProxyEnv)) : 1);
+app.set("trust proxy", trustProxyHops);
 const PORT = process.env.PORT || 10000;
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 // V21.20.1: headers de segurança em TODAS as respostas (painel, API e site
 // gerado servido pelo Radar). HSTS só atrás de HTTPS/proxy confiável.
 app.use((req,res,next)=>{
-  const headers=securityHeaders({secure:req.secure,forwardedProto:req.get("x-forwarded-proto"),isProduction:process.env.NODE_ENV==="production",trustProxy:process.env.RADAR_TRUST_PROXY==="1"});
+  const headers=securityHeaders({secure:Boolean(req.socket?.encrypted),forwardedProto:req.get("x-forwarded-proto"),isProduction:process.env.NODE_ENV==="production",trustProxy:process.env.RADAR_TRUST_PROXY==="1"});
   for(const [name,value] of Object.entries(headers)) res.setHeader(name,value);
   next();
 });
@@ -76,7 +86,9 @@ app.use((error,req,res,next)=>{
   return next(error);
 });
 // Pedidos são enviados por sites públicos, inclusive páginas estáticas hospedadas fora do domínio do Radar.
-app.use((req,res,next)=>{if(req.path==="/api/public/site-visit"||req.path==="/api/intake/orders"||req.path==="/api/public/payment-options"||/^\/api\/public\/orders\/[^/]+\/(payment|payment-status)$/.test(req.path)){res.setHeader("Access-Control-Allow-Origin","*");res.setHeader("Access-Control-Allow-Methods","POST, OPTIONS");res.setHeader("Access-Control-Allow-Headers","Content-Type");if(req.method==="OPTIONS")return res.sendStatus(204);}next();});
+// V21.20.5: reservas também são cross-origin (site em domínio próprio
+// chama a API do Radar): disponibilidade (GET), criar, cancelar, remarcar.
+app.use((req,res,next)=>{if(req.path==="/api/public/site-visit"||req.path==="/api/intake/orders"||req.path==="/api/intake/reservations"||req.path==="/api/public/booking-availability"||req.path==="/api/public/reservations/cancel"||req.path==="/api/public/reservations/reschedule"||req.path==="/api/public/payment-options"||/^\/api\/public\/orders\/[^/]+\/(payment|payment-status)$/.test(req.path)){res.setHeader("Access-Control-Allow-Origin","*");res.setHeader("Access-Control-Allow-Methods","GET, POST, OPTIONS");res.setHeader("Access-Control-Allow-Headers","Content-Type");if(req.method==="OPTIONS")return res.sendStatus(204);}next();});
 // V21.20.4: qualquer requisição normal (inclusive o ping de monitoramento
 // que acorda o serviço) avalia o snapshot atrasado em segundo plano.
 // Nunca bloqueia a resposta: só agenda a checagem e segue.
@@ -733,13 +745,13 @@ app.get("/api/health", async (_req,res)=>{
   await stateReady;
   triggerSnapshotCheckOnRequest(); // V21.20.4: catch-up em segundo plano, sem travar o health
   if(isProduction && !storage.connected && Date.now()-lastRemoteAttemptAt>20000) await loadRemoteState();
-  res.status(200).json({ok:true,version:"V21.20.4",persistentStorage:storage.connected,storage:{configured:storage.configured,connected:storage.connected,error:storage.connected?null:storage.error,checkedAt:storage.checkedAt},integrations:cfg,payments:{enabled:credentialsKeyConfigured(),encryptionConfigured:credentialsKeyConfigured(),connectedSites:Object.keys(state.paymentConfigs||{}).length},publishing:{generatorVersion:GENERATOR_VERSION,cloudflareConfigured:Boolean(process.env.CLOUDFLARE_API_TOKEN&&process.env.CLOUDFLARE_ACCOUNT_ID),publishedSites:state.publishedSites.length,customDomains:domainEntries().length,domainsActive:Object.values(state.publishing||{}).filter(x=>x?.customDomain&&x?.domainStatus==="ativo").length,autoRepublishSites:Object.values(state.publishing||{}).filter(x=>x?.autoRepublish===true).length},domainsAuto:{configured:registrarConfig().configured,provider:registrarConfig().provider,provisioned:Object.values(state.publishing||{}).filter(x=>x?.domainAutomation?.domain).length,expiringSoon:Object.values(state.publishing||{}).filter(x=>expiryAlert(x?.domainAutomation?.expiresAt)).length},leads:leadSummary(state.leads||[]),backup:{snapshotsMode:snapshotMode(),snapshotsAvailable:snapshotMode()==="local"?true:snapshotTableState.available,lastSnapshotStatus:state.backupMeta?.lastSnapshotStatus||null,...snapshotHealth(state.backupMeta)}});
+  res.status(200).json({ok:true,version:"V21.20.5",persistentStorage:storage.connected,storage:{configured:storage.configured,connected:storage.connected,error:storage.connected?null:storage.error,checkedAt:storage.checkedAt},integrations:cfg,payments:{enabled:credentialsKeyConfigured(),encryptionConfigured:credentialsKeyConfigured(),connectedSites:Object.keys(state.paymentConfigs||{}).length},publishing:{generatorVersion:GENERATOR_VERSION,cloudflareConfigured:Boolean(process.env.CLOUDFLARE_API_TOKEN&&process.env.CLOUDFLARE_ACCOUNT_ID),publishedSites:state.publishedSites.length,customDomains:domainEntries().length,domainsActive:Object.values(state.publishing||{}).filter(x=>x?.customDomain&&x?.domainStatus==="ativo").length,autoRepublishSites:Object.values(state.publishing||{}).filter(x=>x?.autoRepublish===true).length},domainsAuto:{configured:registrarConfig().configured,provider:registrarConfig().provider,provisioned:Object.values(state.publishing||{}).filter(x=>x?.domainAutomation?.domain).length,expiringSoon:Object.values(state.publishing||{}).filter(x=>expiryAlert(x?.domainAutomation?.expiresAt)).length},leads:{total:(state.leads||[]).length},backup:{snapshotsMode:snapshotMode(),snapshotsAvailable:snapshotMode()==="local"?true:snapshotTableState.available,lastSnapshotStatus:state.backupMeta?.lastSnapshotStatus||null,...snapshotHealth(state.backupMeta)}});
 });
 
 // Status público mostra apenas se variáveis existem; nunca devolve valores secretos.
 app.get("/api/integrations/status", (_req,res)=>{
   res.setHeader("Cache-Control", "no-store");
-  res.json({ok:true,version:"V21.20.4",integrations:getIntegrationStatus()});
+  res.json({ok:true,version:"V21.20.5",integrations:getIntegrationStatus()});
 });
 
 // O servidor é a fonte compartilhada dos dados entre dispositivos.
@@ -767,8 +779,17 @@ app.get("/api/state", adminAuth, requirePerm("sites.view"), async (req,res)=>{
     full.clientData={};
     const saleIds=new Set(full.sales.map(x=>String(x.id)));
     full.events=(full.events||[]).filter(x=>saleIds.has(String(x.saleId)));
-  }else if(!can(req.auth,"leads.view")){
-    full.leads=[];
+  }
+  // V21.20.5: recorte por permissão também sem siteIds — pipeline (sales),
+  // clientData e eventos são do comercial (leads.manage); transações e
+  // configs de pagamento só com payments.view; leads só com leads.view.
+  if(!can(req.auth,"leads.manage")){
+    full.sales=[]; full.clientData={}; full.events=[];
+    full.paymentTransactions=[]; full.paymentConfigs={};
+  }
+  if(!can(req.auth,"leads.view")) full.leads=[];
+  if(!can(req.auth,"payments.view")){
+    full.paymentTransactions=[]; full.paymentConfigs={};
   }
   res.json({ok:true,state:full});
 });
@@ -921,7 +942,7 @@ app.put("/api/public-sites/:id", adminAuth, requirePerm("sites.publish",siteFrom
 });
 app.get("/api/public-status", async (_req,res)=>{
   if(!await requireStorage(res)) return;
-  res.json({ok:true,version:"V21.20.4",persistentStorage:storage.connected,sales:state.sales.length,platforms:state.platforms.length,publishedSites:state.publishedSites.length});
+  res.json({ok:true,version:"V21.20.5",persistentStorage:storage.connected,sales:state.sales.length,platforms:state.platforms.length,publishedSites:state.publishedSites.length});
 });
 
 app.post("/api/demo/:id/event", async (req,res)=>{
@@ -1493,7 +1514,7 @@ function snapshotDue() {
   if (!dailyDue && !health.snapshotStale) return null;
   if (meta.lastSnapshotStatus === "erro" && meta.lastSnapshotAttemptAt) {
     const attemptAge = Date.now() - Date.parse(meta.lastSnapshotAttemptAt);
-    if (Number.isFinite(attemptAge) && attemptAge < snapshotRetryBackoffMs) return null;
+    if (Number.isFinite(attemptAge) && attemptAge >= 0 && attemptAge < snapshotRetryBackoffMs) return null; // tentativa "futura" não suprime o catch-up
   }
   return health.snapshotStale ? "catch-up" : "daily";
 }
@@ -1544,14 +1565,27 @@ function backupErrorResponse(res, error) {
     : error instanceof BackupError ? 400 : 500;
   return res.status(status).json({ ok: false, error: String(error?.message || "Falha na operação de backup."), code: error?.code || "backup_failed" });
 }
-function sendBackupFile(res, payload, password, filenamePrefix) {
+function sendBackupFile(res, payload, password, filenamePrefix, onSent = null) {
   const file = password ? encryptBackupPayload(payload, password) : payload;
   const stamp = String(payload.createdAt).replace(/[:.]/g, "-").slice(0, 19);
   res.setHeader("Content-Type", "application/json; charset=utf-8");
   res.setHeader("Content-Disposition", `attachment; filename="${filenamePrefix}-${stamp}.json"`);
   res.setHeader("Cache-Control", "no-store");
+  // V21.20.5: onSent só roda no "finish" (envio concluído), nunca antes.
+  if (onSent) res.on("finish", () => { Promise.resolve(onSent()).catch(() => {}); });
   res.send(JSON.stringify(file, null, 2));
 }
+// V21.20.5: restauração não pode trancar o dono para fora.
+function restoreLoginPathError(restored) {
+  const hasActiveOwner = (restored.users || []).some(u => u.role === "dono" && u.active !== false);
+  const legacyOn = restored.authSettings?.legacySecretEnabled !== false && Boolean(process.env.ADMIN_PANEL_SECRET);
+  if (hasActiveOwner || legacyOn) return null;
+  return "Restauração recusada: este backup não tem nenhum usuário dono ativo e o acesso pelo segredo administrativo está desligado (ou sem segredo configurado). Restaurar trancaria você para fora, sem como desfazer. Use um backup com dono ativo ou reative o segredo administrativo antes.";
+}
+const RESTORE_WARNINGS = [
+  "Reservas relacionais/agenda NÃO voltam pelo backup: horários, mesas e reservas da tabela do Supabase não estão no arquivo; após restaurar, a agenda pode divergir do estado restaurado (divergência estado × tabela possível). Confira a agenda depois.",
+  "Credenciais voltam no tempo: senha, códigos de recuperação e o acesso pelo segredo administrativo voltam a ser os da data do backup (código já usado pode ressuscitar; código novo pode sumir).",
+];
 function exportPasswordOrConfirm(body) {
   const password = typeof body?.password === "string" && body.password ? body.password : null;
   if (!password && body?.confirmUnencrypted !== "SEM SENHA") {
@@ -1589,10 +1623,19 @@ app.post("/api/admin/backup/export", adminAuth, requirePerm("backup.manage"), li
     const password = exportPasswordOrConfirm(req.body || {});
     const payload = buildBackupPayload(JSON.parse(snapshotState()), { source: "export" });
     if (password && password.length < 10) throw new BackupError("A senha do backup precisa ter pelo menos 10 caracteres. Guarde-a separada do arquivo: sem ela o backup não abre.", "backup_password_weak");
-    backupMeta().lastExportAt = payload.createdAt;
-    recordAudit(req, "backup.export", { detail: `Backup completo baixado (${password ? "criptografado com senha" : "SEM SENHA, risco confirmado"}): ${payload.counts.platforms} site(s), ${payload.counts.orders} pedido(s), ${payload.counts.leads} lead(s).` });
-    await persistState().catch(() => false); // auditoria não bloqueia baixar o backup
-    sendBackupFile(res, payload, password, "radar-backup");
+    // V21.20.5: lastExportAt só após o envio concluir E a persistência
+    // conferir; se persistir falhar, o indicador volta ao valor anterior
+    // (nada de falso "backup baixado").
+    const previousExportAt = backupMeta().lastExportAt || null;
+    sendBackupFile(res, payload, password, "radar-backup", async () => {
+      backupMeta().lastExportAt = payload.createdAt;
+      recordAudit(req, "backup.export", { detail: `Backup completo baixado (${password ? "criptografado com senha" : "SEM SENHA, risco confirmado"}): ${payload.counts.platforms} site(s), ${payload.counts.orders} pedido(s), ${payload.counts.leads} lead(s).` });
+      if (!await persistState().catch(() => false)) {
+        backupMeta().lastExportAt = previousExportAt;
+        console.error("Backup enviado, mas não foi possível persistir lastExportAt; indicador revertido.");
+        await persistState().catch(() => false);
+      }
+    });
   } catch (error) { return backupErrorResponse(res, error); }
 });
 app.post("/api/admin/backup/preview", adminAuth, requirePerm("backup.manage"), limitBackup, async (req, res) => {
@@ -1607,6 +1650,8 @@ app.post("/api/admin/backup/preview", adminAuth, requirePerm("backup.manage"), l
       warnings: [
         encrypted ? "Backup criptografado aberto com a senha informada." : "ATENÇÃO: este backup NÃO tem senha. Quem tiver o arquivo lê os dados do Radar.",
         "Restaurar substitui TODO o estado atual (sites, pedidos, reservas, leads, usuários).",
+        ...RESTORE_WARNINGS,
+        ...(restoreLoginPathError(normalizeState(JSON.parse(JSON.stringify(payload.state)))) ? [restoreLoginPathError(normalizeState(JSON.parse(JSON.stringify(payload.state))))] : []),
         "Antes de restaurar, o Radar cria um snapshot do estado atual para desfazer.",
         "Todas as sessões são encerradas após restaurar: será preciso entrar de novo.",
       ],
@@ -1644,6 +1689,10 @@ async function applyRestore(req, res, payload, encrypted, preSnapshot) {
   });
 }
 async function restoreWithPreSnapshot(req, res, payload, encrypted) {
+  const loginPathError = restoreLoginPathError(normalizeState(JSON.parse(JSON.stringify(payload.state))));
+  if (loginPathError) {
+    return res.status(400).json({ ok: false, code: "restore_no_login_path", error: loginPathError });
+  }
   let preSnapshot = null;
   try {
     preSnapshot = await createSnapshot("pre-restore", req.auth.username);
@@ -1830,7 +1879,7 @@ app.get("/api/admin/central",adminAuth,requirePerm("central.view"),async(req,res
   if(!await requireStorage(res))return;
   const {central}=centralForRequest(req);
   res.setHeader("Cache-Control","no-store");
-  res.json({ok:true,version:"V21.20.4",auth:{username:req.auth.username,role:req.auth.role,siteIds:req.auth.siteIds??null},...central,note:"Valores calculados dos pedidos, reservas, pagamentos, estoque, publicações e visitas agregadas guardados pelo Radar. Período inclusivo em America/Sao_Paulo."});
+  res.json({ok:true,version:"V21.20.5",auth:{username:req.auth.username,role:req.auth.role,siteIds:req.auth.siteIds??null},...central,note:"Valores calculados dos pedidos, reservas, pagamentos, estoque, publicações e visitas agregadas guardados pelo Radar. Período inclusivo em America/Sao_Paulo."});
 });
 app.get("/api/admin/reports/sales",adminAuth,requirePerm("reports.view",req=>req.query.siteId||null),async(req,res)=>{
   if(!await requireStorage(res))return;
@@ -1838,7 +1887,7 @@ app.get("/api/admin/reports/sales",adminAuth,requirePerm("reports.view",req=>req
   const siteIds=allowedSiteIds(req.auth,siteCatalog(state).map(s=>s.id));
   const report=buildSalesReport(state,{period,siteIds,siteId:req.query.siteId||null});
   res.setHeader("Cache-Control","no-store");
-  res.json({ok:true,version:"V21.20.4",...report});
+  res.json({ok:true,version:"V21.20.5",...report});
 });
 function sendCsv(res,filename,csv){
   res.setHeader("Content-Type","text/csv; charset=utf-8");
@@ -1961,11 +2010,14 @@ app.post("/api/public/site-visit",async(req,res)=>{
 // Defina ADMIN_PANEL_SECRET no Render. Não use o mesmo segredo em código público.
 const intakeLimits = new Map();
 function limitIntake(req,res,next){
-  const key=String(req.ip||req.socket?.remoteAddress||"unknown");
+  // V21.20.5: balde por site+IP (não global atrás do proxy). Sem siteId
+  // (cancelar/remarcar/pagar), o id da reserva/pedido separa o balde.
+  const siteKey=String(req.body?.siteId||req.query?.siteId||req.body?.id||req.params?.id||"geral").slice(0,120);
+  const key=`${siteKey}|${String(req.ip||req.socket?.remoteAddress||"unknown")}`;
   const now=Date.now(), old=intakeLimits.get(key)||[];
   const recent=old.filter(t=>now-t<60000);
   if(recent.length>=30) return res.status(429).json({ok:false,error:"Muitas solicitações em pouco tempo. Aguarde um minuto."}); // reserva+remarcação+cancelamento dividem o balde
-  recent.push(now); intakeLimits.set(key,recent); next();
+  recent.push(now); intakeLimits.set(key,recent); if(intakeLimits.size>10000)intakeLimits.clear(); next();
 }
 function cleanText(v,max=500){return String(v??"").replace(/[<>\u0000-\u001f]/g,"").trim().slice(0,max)}
 // V21.20.0: autenticação (quem é) + permissão (o que pode) no servidor.
@@ -2086,10 +2138,21 @@ app.post("/api/intake/orders", limitIntake, async (req,res)=>{
   // pedido legítimo repetido).
   const rawRequestId=cleanText(b.clientRequestId,128);
   const clientRequestId=/^[A-Za-z0-9_-]{8,128}$/.test(rawRequestId)?rawRequestId:null;
+  // V21.20.5: impressão do payload p/ idempotência honesta — mesmo
+  // clientRequestId com conteúdo diferente é 409, não "ok" silencioso.
+  const payloadFingerprint=(name_,contact_,fulfillment_,address_,notes_,items_)=>crypto.createHash("sha256")
+    .update(JSON.stringify({name:name_,contact:contact_,fulfillment:fulfillment_,address:address_,notes:notes_,
+      items:(items_||[]).map(x=>({name:x.name,cat:x.cat||"",quantity:x.quantity,options:x.options||""}))})).digest("hex");
+  const clientPayloadHash=payloadFingerprint(name,contact,fulfillment,address,cleanText(b.notes,1000),requested);
   await withOrderMutation(async ()=>{
     if(clientRequestId){
       const duplicate=state.orders.find(x=>String(x.siteId)===siteId&&x.clientRequestId===clientRequestId);
-      if(duplicate) return res.status(200).json({ok:true,id:duplicate.id,status:duplicate.status,total:duplicate.total,items:duplicate.items,fulfillment:duplicate.fulfillment,duplicate:true,payment:{available:paymentEnabledForSite(siteId),status:duplicate.paymentStatus||"unpaid"}});
+      if(duplicate){
+        if(duplicate.status==="cancelled") return res.status(409).json({ok:false,code:"duplicate_cancelled",error:"Este pedido já foi cancelado. Faça um novo pedido (toque em enviar de novo) para registrar outra vez."});
+        const existingHash=duplicate.clientPayloadHash||payloadFingerprint(duplicate.name,duplicate.contact,duplicate.fulfillment,duplicate.address||"",duplicate.notes||"",duplicate.items);
+        if(existingHash!==clientPayloadHash) return res.status(409).json({ok:false,code:"duplicate_payload_mismatch",error:"Este envio já foi registrado com itens/dados diferentes. Confira o carrinho e toque em enviar de novo para fazer um novo pedido."});
+        return res.status(200).json({ok:true,id:duplicate.id,status:duplicate.status,total:duplicate.total,items:duplicate.items,fulfillment:duplicate.fulfillment,duplicate:true,payment:{available:paymentEnabledForSite(siteId),status:duplicate.paymentStatus||"unpaid"}});
+      }
     }
     const currentPlatform=platformForSite(siteId)||platform;
     const menu=Array.isArray(currentPlatform.items)?currentPlatform.items:[];
@@ -2108,7 +2171,7 @@ app.post("/api/intake/orders", limitIntake, async (req,res)=>{
     applyPlatformToState(siteId,updatedPlatform);
     const items=validated.map(x=>x.record),total=items.reduce((sum,x)=>sum+x.quantity*x.unitPrice,0);
     const hasTrackedStock=validated.some(x=>x.source.trackStock);
-    const item={id:orderId,siteId,name,contact,items,total:Math.round(total*100)/100,fulfillment,address,notes:cleanText(b.notes,1000),status:"received",paymentStatus:"unpaid",paymentMethod:null,createdAt:new Date().toISOString(),...(clientRequestId?{clientRequestId}:{}),stockState:hasTrackedStock?"reserved":"none",...(hasTrackedStock?{stockReservedAt:new Date().toISOString()}:{})};
+    const item={id:orderId,siteId,name,contact,items,total:Math.round(total*100)/100,fulfillment,address,notes:cleanText(b.notes,1000),status:"received",paymentStatus:"unpaid",paymentMethod:null,createdAt:new Date().toISOString(),...(clientRequestId?{clientRequestId,clientPayloadHash}:{}),stockState:hasTrackedStock?"reserved":"none",...(hasTrackedStock?{stockReservedAt:new Date().toISOString()}:{})};
     state.orders.push(item);
     if(!await persistState()){restoreState(previousSnapshot);return res.status(500).json({ok:false,error:"Não foi possível salvar o pedido e atualizar o estoque. Nenhuma confirmação foi emitida."});}
     mirrorInventoryMovements(movements);
@@ -2130,9 +2193,9 @@ app.get("/api/public/booking-availability", async (req,res)=>{
   const siteId=cleanText(req.query.siteId,120), date=cleanText(req.query.date,10), people=Math.max(1,Math.min(30,Number(req.query.people)||1));
   if(!siteId||!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(date)) return res.status(400).json({ok:false,error:"Informe o estabelecimento e uma data válida."});
   const bookingSettings=bookingSettingsForSite(siteId);
-  if(date < new Date().toISOString().slice(0,10)) return res.json({ok:true,slots:[],settings:bookingSettings});
+  if(date < todayInTimezone()) return res.json({ok:true,slots:[],settings:bookingSettings});
   if(people>bookingSettings.maxPeoplePerReservation) return res.json({ok:true,slots:[],settings:bookingSettings,reason:`Máximo de ${bookingSettings.maxPeoplePerReservation} pessoa(s) por reserva.`});
-  if(bookingSettings.maxAdvanceDays>0 && date > new Date(Date.now()+bookingSettings.maxAdvanceDays*86400000).toISOString().slice(0,10)) return res.json({ok:true,slots:[],settings:bookingSettings,reason:`Reservas só com até ${bookingSettings.maxAdvanceDays} dia(s) de antecedência.`});
+  if(bookingSettings.maxAdvanceDays>0 && date > (()=>{const [y,m,d]=todayInTimezone().split("-").map(Number);return new Date(Date.UTC(y,m-1,d+bookingSettings.maxAdvanceDays)).toISOString().slice(0,10);})()) return res.json({ok:true,slots:[],settings:bookingSettings,reason:`Reservas só com até ${bookingSettings.maxAdvanceDays} dia(s) de antecedência.`});
   if(!state.publishedSites.some(x=>String(x.id)===siteId)) return res.status(404).json({ok:false,error:"Estabelecimento não encontrado."});
   try{
     const [slots,reservations,tables]=await Promise.all([
@@ -2477,8 +2540,10 @@ app.post("/api/public/orders/:id/payment", limitIntake, async (req,res)=>{
     if(!order) return res.status(404).json({ok:false,error:"Pedido não encontrado neste estabelecimento."});
     if(order.status==="cancelled") return res.status(409).json({ok:false,error:"Este pedido foi cancelado. Faça um novo pedido para pagar online."});
     if(order.paymentStatus==="approved") return res.status(409).json({ok:false,error:"Este pedido já foi pago."});
-    // Idempotência local: tentativa pendente do mesmo método é reaproveitada.
-    const pending=state.paymentTransactions.find(x=>x.orderId===order.id&&x.method===method&&x.status==="pending");
+    // Idempotência local: tentativa pendente do mesmo método é reaproveitada,
+    // mas pendente VENCIDO (expiresAt no passado) não: gera pagamento novo.
+    const pending=state.paymentTransactions.find(x=>x.orderId===order.id&&x.method===method&&x.status==="pending"
+      && !(x.expiresAt && Date.parse(x.expiresAt) <= Date.now()));
     if(pending){
       return res.json({ok:true,duplicate:true,transactionId:pending.id,method,status:pending.status,amount:pending.amount,qrCode:pending.qrCode||"",qrCodeBase64:pending.qrCodeBase64||"",ticketUrl:pending.ticketUrl||"",checkoutUrl:pending.checkoutUrl||"",expiresAt:pending.expiresAt});
     }
@@ -2490,7 +2555,9 @@ app.post("/api/public/orders/:id/payment", limitIntake, async (req,res)=>{
     const amount=Math.round(Number(order.total)*100)/100;
     if(!Number.isFinite(amount)||amount<=0) return res.status(409).json({ok:false,error:"Total do pedido inválido para pagamento online."});
     const transactionId=crypto.randomUUID();
-    const idempotencyKey=`radar-${transactionId}`;
+    const expiredAttempts=state.paymentTransactions.filter(x=>x.orderId===order.id&&x.method===method
+      && (x.status==="expired" || (x.status==="pending" && x.expiresAt && Date.parse(x.expiresAt) <= Date.now()))).length;
+    const idempotencyKey=paymentIdempotencyKey(siteId,order.id,method,expiredAttempts);
     const expiresAt=new Date(Date.now()+PAYMENT_EXPIRY_MS).toISOString();
     const externalReference=buildExternalReference(siteId,order.id);
     const notificationUrl=webhookUrlForSite(req,siteId);
@@ -2501,12 +2568,17 @@ app.post("/api/public/orders/:id/payment", limitIntake, async (req,res)=>{
         created=await client.createPixPayment({token:credentials.accessToken,amount,description:`Pedido ${order.id} — ${platform?.name||"Radar"}`,externalReference,payerEmail,notificationUrl,idempotencyKey,expiresAt});
       }else{
         const back=`${publicBaseUrl(req)}/site/${encodeURIComponent(siteId)}`;
-        created=await client.createCheckoutPreference({token:credentials.accessToken,amount,title:`Pedido — ${platform?.name||"Radar"}`,externalReference,notificationUrl,backUrls:{success:back,failure:back,pending:back},idempotencyKey,expiresAt});
+        created=await client.createCheckoutPreference({token:credentials.accessToken,amount,title:`Pedido — ${platform?.name||"Radar"}`,externalReference,notificationUrl,backUrls:{success:back,failure:back,pending:back},idempotencyKey,expiresAt,environment:paymentConfigForSite(siteId)?.environment||null});
       }
     }catch(err){
       return res.status(err instanceof MercadoPagoError?err.status:502).json({ok:false,error:err.message||"Não foi possível criar o pagamento no Mercado Pago."});
     }
     const previousSnapshot=snapshotState();
+    for(const old of state.paymentTransactions){
+      if(old.orderId===order.id&&old.method===method&&old.status==="pending"&&old.expiresAt&&Date.parse(old.expiresAt)<=Date.now()){
+        old.status="expired";old.updatedAt=new Date().toISOString();
+      }
+    }
     const tx=recordPaymentTransaction({
       id:transactionId,siteId,orderId:order.id,provider:"mercadopago",method,
       amount,status:"pending",mpPaymentId:method==="pix"?created.id:null,mpPreferenceId:method==="card"?created.id:null,
@@ -2734,7 +2806,7 @@ function leadsResponse(req) {
   };
   const leads = filterLeads(state.leads || [], filters);
   return {
-    ok: true, version: "V21.20.4", leads,
+    ok: true, version: "V21.20.5", leads,
     summary: leadSummary(state.leads || []),
     statuses: LEAD_STATUSES, priorities: LEAD_PRIORITIES, channels: CONTACT_CHANNELS,
     note: "Análise calculada só dos dados cadastrados/confirmados por você. \"Não informado\" não é prova de ausência. Nenhum contato é automático.",
@@ -3201,6 +3273,24 @@ app.post("/api/admin/sites/:id/domain/provision", adminAuth, requirePerm("domain
       const result = await provisionDomain({
         client, config, domain, radarHost: radarHost(req), existing, autoRenew,
         onStep: entry => history.push(entry),
+        // V21.20.5: grava "registrado" (preço/vencimento/registeredAt) e
+        // persiste ANTES do DNS; se não persistir, para aqui (retomada vai
+        // direto ao DNS, sem registrar/cobrar de novo).
+        onRegistered: async (reg) => {
+          const at = new Date().toISOString();
+          setPublishingInfo(id, {
+            customDomain: domain, domainStatus: "propagando",
+            domainAutomation: {
+              domain, provider: reg.provider, status: "registrado",
+              price: reg.price, currency: reg.currency,
+              registeredAt: reg.registeredAt, expiresAt: reg.expiresAt,
+              autoRenew, trigger, lastError: null,
+              history: [...history].slice(-24), updatedAt: at,
+            },
+            updatedAt: at,
+          });
+          if (!await persistState()) throw new Error("Domínio registrado no provedor, mas não foi possível salvar esse registro no Radar. Não dispare um novo registro: use Retomar, que vai direto ao DNS.");
+        },
       });
       const at = new Date().toISOString();
       setPublishingInfo(id, {
@@ -3211,7 +3301,7 @@ app.post("/api/admin/sites/:id/domain/provision", adminAuth, requirePerm("domain
         domainAutomation: {
           domain, provider: result.provider, status: result.status,
           price: result.price, currency: result.currency,
-          registeredAt: existing?.registeredAt || at, expiresAt: result.expiresAt,
+          registeredAt: result.registeredAt || existing?.registeredAt || at, expiresAt: result.expiresAt,
           autoRenew: result.autoRenew, trigger, lastError: null,
           history: history.slice(-24), updatedAt: at,
         },
@@ -3229,11 +3319,13 @@ app.post("/api/admin/sites/:id/domain/provision", adminAuth, requirePerm("domain
       // tentativa anterior, o estado "registrado" é preservado para a
       // retomada nunca registrar/cobrar de novo.
       const at = new Date().toISOString();
-      const wasRegistered = existing && ["registrado", "propagando", "ativo"].includes(existing.status);
+      const currentAuto = publishingInfoForSite(id).domainAutomation;
+      const recorded = currentAuto?.domain === domain && currentAuto?.registeredAt ? currentAuto : existing;
+      const wasRegistered = recorded && (["registrado", "propagando", "ativo"].includes(recorded.status) || Boolean(recorded.registeredAt));
       setPublishingInfo(id, {
         domainAutomation: {
-          ...(existing || { domain, provider: config.provider, price: null, currency: "USD", registeredAt: null, expiresAt: null, autoRenew }),
-          domain, status: wasRegistered ? existing.status : "erro",
+          ...(recorded || { domain, provider: config.provider, price: null, currency: "USD", registeredAt: null, expiresAt: null, autoRenew }),
+          domain, status: wasRegistered ? (recorded.status === "erro" ? "registrado" : recorded.status) : "erro",
           lastError: String(error.message || "Falha no provisionamento.").slice(0, 400),
           history: [...history, { step: "erro", detail: String(error.message || "Falha.").slice(0, 300), at }].slice(-24),
           updatedAt: at,
@@ -3339,7 +3431,13 @@ app.get("/sitemap.xml", async (req,res)=>{
   res.type("application/xml").send(['<?xml version="1.0" encoding="UTF-8"?>','<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',...urls,"</urlset>",""].join("\n"));
 });
 
-app.use(express.static(ROOT));
+// V21.20.5: estáticos públicos por allowlist — só o que painel/site
+// precisam. Código-fonte, lib/, test/, SQL, docs e package.json dão 404
+// sem login (antes express.static(ROOT) servia a pasta inteira).
+const PUBLIC_STATIC_FILES = ["/index.html", "/admin.html", "/app.js", "/admin.js", "/style.css", "/logo.png"];
+app.get(PUBLIC_STATIC_FILES, (req, res) => {
+  res.sendFile(path.join(ROOT, req.path.slice(1)));
+});
 
 // V21.20.3: 404 amigável (API responde JSON claro; página mostra identidade
 // do Radar com caminho de volta, sem vazar detalhe interno).
@@ -3347,4 +3445,4 @@ app.use((req,res)=>{
   if(req.path.startsWith("/api/")) return res.status(404).json({ok:false,error:"Endereço não encontrado. Confira o link e tente novamente."});
   res.status(404).type("html").send('<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Página não encontrada · Radar de Clientes</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#09111c;color:#edf2f8;font:16px/1.55 system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;padding:20px;box-sizing:border-box}main{max-width:440px;text-align:center}h1{font-size:26px;margin:0 0 10px}p{color:#aeb9c8}a{display:inline-block;margin-top:14px;background:#5d70ff;color:#fff;text-decoration:none;font-weight:700;padding:12px 20px;border-radius:11px}</style></head><body><main><h1>Página não encontrada</h1><p>O link pode estar incompleto ou a página não existe mais. Confira o endereço e tente novamente.</p><a href="/">Voltar ao início</a></main></body></html>');
 });
-app.listen(PORT,()=>console.log(`Radar backend V21.20.4 em http://localhost:${PORT}`));
+app.listen(PORT,()=>console.log(`Radar backend V21.20.5 em http://localhost:${PORT}`));

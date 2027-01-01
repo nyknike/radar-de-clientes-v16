@@ -28,7 +28,7 @@ test("config: sem credencial = desligado com erro claro; provedor detectado sem 
   assert.equal(JSON.stringify(publicRegistrarStatus(cf)).includes("token-secreto"), false);
   const pb = registrarConfig({ RADAR_REGISTRAR_PROVIDER: "porkbun", PORKBUN_API_KEY: "pk", PORKBUN_SECRET_API_KEY: "sk", CLOUDFLARE_API_TOKEN: "t", CLOUDFLARE_ACCOUNT_ID: "a" });
   assert.equal(pb.provider, "porkbun");
-  assert.equal(registrarConfig({ RADAR_DOMAIN_MAX_PRICE: "40" }).maxPrice, 40);
+  assert.equal(registrarConfig({ RADAR_DOMAIN_MAX_PRICE: "40" }).maxPrice, 25, "teto rígido US$ 25 (V21.20.5)");
   assert.equal(registrarConfig({ RADAR_DOMAIN_MAX_PRICE: "lixo" }).maxPrice, 25);
 });
 
@@ -186,9 +186,9 @@ async function call(method, url, body, headers = admin) {
   return { status: r.status, data: await r.json().catch(() => ({})) };
 }
 
-test("HTTP: health V21.20.4 com resumo do domínio automático sem segredo", async () => {
+test("HTTP: health V21.20.5 com resumo do domínio automático sem segredo", async () => {
   const health = await (await fetch(`${base}/api/health`)).json();
-  assert.equal(health.version, "V21.20.4");
+  assert.equal(health.version, "V21.20.5");
   assert.equal(health.domainsAuto.configured, true);
   assert.equal(health.domainsAuto.provider, "cloudflare");
   assert.equal(JSON.stringify(health).includes("token-mock"), false);

@@ -1,15 +1,19 @@
-RADAR DE CLIENTES — V21.20.4
+RADAR DE CLIENTES — V21.20.5
 
-Confiabilidade do backup sobre a V21.20.3: snapshot de recuperação
-(catch-up) ao acordar quando o último tem mais de 24h, idade/atraso
-do snapshot e do backup baixado no /api/health e alerta de snapshot
-atrasado na Central. Código sozinho não impede pausa do Supabase nem
-sono do Render no plano grátis — monitoramento regular ou infra paga
-continuam sendo a parte externa. Consulte README-V21.20.4.txt e
-OPERACAO-E-VENDA.txt. Sem SQL novo; republicar sites para valer.
+Correções seguras da Operação de Validação da V21.20.4, sem mudar o
+design (style.css idêntico): arquivos internos fora do alcance público,
+reservas cross-origin e no fuso America/Sao_Paulo, rate-limit por
+site+IP atrás do proxy, Mercado Pago sem reaproveitar Pix vencido e com
+idempotência determinística (sandbox em conta de teste), domínio
+registrado persistido antes do DNS com teto rígido de US$ 25,
+restauração que não tranca o dono, autosave honesto e health enxuto.
+Consulte README-V21.20.5.txt e OPERACAO-E-VENDA.txt. Sem SQL novo;
+republicar sites em lote para o carrinho novo valer nos sites já
+publicados. Nada foi subido/publicado nesta versão local.
 
-Base V21.20.3 — domínio automático; V21.20.2 — acabamento
-profissional; V21.20.1 — backup e segurança.
+Base V21.20.4 — confiabilidade do backup; V21.20.3 — domínio
+automático; V21.20.2 — acabamento profissional; V21.20.1 — backup e
+segurança.
 
 Base V21.20.1 — backup e segurança sobre a Central de gerenciamento (V21.20.0): backup
 completo criptografado para baixar e guardar fora do Supabase, restauração

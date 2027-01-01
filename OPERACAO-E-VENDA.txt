@@ -65,3 +65,17 @@ CHECKLIST DE ENTREGA DE UM SITE NOVO AO CLIENTE
    dizer "ativo" depois da verificação de DNS/HTTPS passar.
 7. Baixar um backup depois da entrega e registrar o cliente na
    Central/leads com próximo passo (suporte/revisão).
+
+NOVIDADES DA V21.20.5 (correções de validação, ainda local)
+- Arquivos internos do Radar não são mais acessíveis pela internet;
+  só painel/site. Health público não mostra detalhe de leads.
+- Reservas funcionam em domínio próprio e no fuso de Brasília
+  (RADAR_TIMEZONE troca). RADAR_TRUST_PROXY: deixe como está atrás
+  do Render; só desligue (0) se o servidor ficar exposto direto.
+- Backup: a prévia avisa que a agenda/reservas do banco NÃO voltam
+  pelo arquivo e que senha/códigos voltam no tempo. Restauração que
+  trancaria o dono para fora é recusada.
+- Domínio automático: teto rígido de US$ 25 (variável só baixa) e
+  registro gravado antes do DNS — retomada nunca cobra de novo.
+- Depois do "sobe": republicar os sites em lote (carrinho novo) e
+  conferir o health ao vivo na V21.20.5.

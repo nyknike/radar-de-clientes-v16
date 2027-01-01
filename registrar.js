@@ -31,7 +31,10 @@ import { normalizeDomain, domainCanonicalKey } from "./publishing.js";
 
 export const REGISTRAR_PROVIDERS = ["cloudflare", "porkbun"];
 export const DEFAULT_ALLOWED_TLDS = ["com", "net", "org", "store", "site", "online"];
-export const DEFAULT_MAX_PRICE = 25; // na moeda do provedor (USD nos dois)
+export const DEFAULT_MAX_PRICE = 25; // USD
+// V21.20.5: teto RÍGIDO — variável de ambiente pode baixar, nunca elevar
+// acima de US$ 25 por domínio.
+export const HARD_MAX_PRICE_USD = 25;
 export const AUTO_DOMAIN_STATUSES = ["registrando", "registrado", "propagando", "ativo", "erro"];
 
 export class RegistrarError extends Error {
@@ -65,7 +68,8 @@ export function parseAllowedTlds(env = {}) {
 
 export function parseMaxPrice(env = {}) {
   const value = Number(cleanEnv(env.RADAR_DOMAIN_MAX_PRICE));
-  return Number.isFinite(value) && value > 0 ? value : DEFAULT_MAX_PRICE;
+  const configured = Number.isFinite(value) && value > 0 ? value : DEFAULT_MAX_PRICE;
+  return Math.min(configured, HARD_MAX_PRICE_USD);
 }
 
 // Configuração pública (sem segredo) + credenciais internas separadas.
@@ -323,55 +327,70 @@ export function createRegistrarClient(config, { fetchImpl = fetch, timeoutMs = 2
 // Orquestração: o caminho que o "pagamento confirmado" vai chamar.
 // existing = automação já gravada para este site (idempotência/retomada).
 // onStep(step) recebe cada etapa para persistir/auditar sem segredos.
-export async function provisionDomain({ client, config, domain, radarHost, existing = null, autoRenew = false, onStep = null }) {
+export async function provisionDomain({ client, config, domain, radarHost, existing = null, autoRenew = false, onStep = null, onRegistered = null }) {
   const steps = [];
-  const step = (name, detail) => { const entry = { step: name, detail, at: new Date().toISOString() }; steps.push(entry); if (onStep) onStep(entry); };
+  const step = async (name, detail, extra = {}) => { const entry = { step: name, detail, at: new Date().toISOString(), ...extra }; steps.push(entry); if (onStep) await onStep(entry); return entry; };
   if (!client) throw new RegistrarError("Domínio automático desligado: nenhuma conta de registrador configurada no servidor.", "registrar_not_configured", 503);
   const validated = validateRegistrableDomain(domain, config.allowedTlds);
   if (!validated.ok) throw new RegistrarError(validated.error, "domain_invalid", 400);
   const target = validated.domain;
   if (!radarHost) throw new RegistrarError("Host público do Radar não configurado (PUBLIC_BASE_URL); sem ele o DNS não tem para onde apontar.", "radar_host_missing", 503);
 
-  const alreadyRegistered = existing?.domain === target && ["registrado", "propagando", "ativo"].includes(existing?.status);
+  // V21.20.5: registro prévio gravado (registeredAt) vale mesmo se uma
+  // falha posterior deixou status "erro": a retomada pula disponibilidade
+  // e vai direto ao DNS — nunca trata domínio já pago como "ocupado".
+  const alreadyRegistered = existing?.domain === target
+    && (["registrado", "propagando", "ativo"].includes(existing?.status) || Boolean(existing?.registeredAt));
   let registration = alreadyRegistered
-    ? { domain: target, status: existing.status, expiresAt: existing.expiresAt || null, price: existing.price ?? null, currency: existing.currency || "USD" }
+    ? { domain: target, status: existing.status, expiresAt: existing.expiresAt || null, price: existing.price ?? null, currency: existing.currency || "USD", registeredAt: existing.registeredAt || null }
     : null;
+  const maxPrice = Math.min(Number(config.maxPrice) > 0 ? Number(config.maxPrice) : DEFAULT_MAX_PRICE, HARD_MAX_PRICE_USD);
 
   if (!alreadyRegistered) {
-    step("verificando", `Conferindo disponibilidade e preço de ${target} na hora.`);
+    await step("verificando", `Conferindo disponibilidade e preço de ${target} na hora.`);
     const check = await client.check(target);
     if (!check.available) {
-      step("ocupado", `${target} não está disponível para registro. Nada foi cobrado.`);
+      await step("ocupado", `${target} não está disponível para registro. Nada foi cobrado.`);
       throw new RegistrarError(`O domínio ${target} não está disponível (já registrado por outra pessoa). Nada foi cobrado; escolha outro nome.`, "domain_unavailable", 409);
     }
     if (check.premium && !config.allowPremium) {
-      step("premium", `${target} é domínio premium e está fora da automação. Nada foi cobrado.`);
+      await step("premium", `${target} é domínio premium e está fora da automação. Nada foi cobrado.`);
       throw new RegistrarError(`O domínio ${target} é premium (preço especial) e não entra no registro automático. Nada foi cobrado.`, "domain_premium", 422);
     }
     if (check.price == null) {
       throw new RegistrarError("O registrador não informou o preço; por segurança, nada foi registrado nem cobrado.", "price_unknown", 502);
     }
-    if (check.price > config.maxPrice) {
-      step("preco_acima_do_teto", `${target} custa ${check.currency} ${check.price}, acima do teto de ${config.maxPrice}. Nada foi cobrado.`);
-      throw new RegistrarError(`O domínio ${target} custa ${check.currency} ${check.price}, acima do teto configurado (${config.maxPrice}). Nada foi cobrado. Ajuste RADAR_DOMAIN_MAX_PRICE se quiser liberar.`, "price_above_cap", 422);
+    if (String(check.currency || "USD").toUpperCase() !== "USD") {
+      await step("moeda_diferente", `${target} foi cotado em ${check.currency}, não USD. Nada foi cobrado.`);
+      throw new RegistrarError(`O domínio ${target} foi cotado em ${check.currency}, moeda diferente de USD. Por segurança (teto em dólar), nada foi registrado nem cobrado.`, "currency_not_usd", 422);
     }
-    step("registrando", `Registrando ${target} por ${check.currency} ${check.price} (registro irreversível, sem reembolso no provedor).`);
+    if (check.price > maxPrice) {
+      await step("preco_acima_do_teto", `${target} custa ${check.currency} ${check.price}, acima do teto de US$ ${maxPrice}. Nada foi cobrado.`);
+      throw new RegistrarError(`O domínio ${target} custa ${check.currency} ${check.price}, acima do teto de US$ ${maxPrice} (teto rígido de US$ ${HARD_MAX_PRICE_USD}; RADAR_DOMAIN_MAX_PRICE só pode baixar). Nada foi cobrado.`, "price_above_cap", 422);
+    }
+    await step("registrando", `Registrando ${target} por ${check.currency} ${check.price} (registro irreversível, sem reembolso no provedor).`);
     registration = await client.register(target, { autoRenew: autoRenew === true, price: check.price });
     if (registration.price == null) registration.price = check.price;
-    step("registrado", `${target} registrado${registration.expiresAt ? `, vence em ${registration.expiresAt}` : ""}.`);
+    registration.registeredAt = new Date().toISOString();
+    // V21.20.5: persistir "registrado" IMEDIATAMENTE (onRegistered/onStep
+    // aguardados) antes do DNS — falha no DNS não perde o registro pago.
+    if (onRegistered) await onRegistered({ domain: target, provider: client.provider, price: registration.price ?? null, currency: registration.currency || "USD", expiresAt: registration.expiresAt || null, registeredAt: registration.registeredAt });
+    await step("registrado", `${target} registrado${registration.expiresAt ? `, vence em ${registration.expiresAt}` : ""}.`,
+      { price: registration.price ?? null, currency: registration.currency || "USD", expiresAt: registration.expiresAt || null, registeredAt: registration.registeredAt });
   } else {
-    step("ja_registrado", `${target} já estava registrado para este site; nenhum novo registro/cobrança. Retomando só as etapas seguras.`);
+    await step("ja_registrado", `${target} já estava registrado para este site; nenhum novo registro/cobrança. Retomando só as etapas seguras.`);
   }
 
-  step("dns", `Apontando ${target} e www.${target} para o Radar (${radarHost}).`);
+  await step("dns", `Apontando ${target} e www.${target} para o Radar (${radarHost}).`);
   const dns = await client.setDns(target, radarHost);
-  step("propagando", "DNS criado. Aguardando propagação e HTTPS; use Verificar para confirmar quando ficar ativo.");
+  await step("propagando", "DNS criado. Aguardando propagação e HTTPS; use Verificar para confirmar quando ficar ativo.");
   return {
     domain: target,
     provider: client.provider,
     status: "propagando",
     price: registration.price ?? null,
     currency: registration.currency || "USD",
+    registeredAt: registration.registeredAt || null,
     expiresAt: registration.expiresAt || null,
     autoRenew: autoRenew === true,
     dnsRecords: dns.records,

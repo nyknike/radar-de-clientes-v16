@@ -143,7 +143,7 @@ let resA, resB, resTable;
 
 test("unidade: limites, janela e calendário do dia", () => {
   assert.deepEqual(normalizeBookingSettings({ maxPeoplePerReservation: 99, maxReservationsPerSlot: -1 }), { maxPeoplePerReservation: 30, maxReservationsPerSlot: 0, minAdvanceMinutes: 0, maxAdvanceDays: 0 });
-  const now = new Date("2026-12-15T12:00:00");
+  const now = new Date("2026-12-15T15:00:00Z"); // 12:00 em America/Sao_Paulo (V21.20.5)
   assert.equal(bookingWindowCheck({}, "2026-12-15", "11:00", now).ok, false);
   assert.equal(bookingWindowCheck({ minAdvanceMinutes: 120 }, "2026-12-15", "13:00", now).ok, false);
   assert.equal(bookingWindowCheck({ maxAdvanceDays: 7 }, "2026-12-30", "19:00", now).ok, false);
@@ -162,9 +162,9 @@ test("unidade: limites, janela e calendário do dia", () => {
   assert.equal(cal.summary.people, 6);
 });
 
-test("health V21.20.4 e configuração de horários/mesas", async () => {
+test("health V21.20.5 e configuração de horários/mesas", async () => {
   const health = await (await fetch(`${base}/api/health`)).json();
-  assert.equal(health.version, "V21.20.4");
+  assert.equal(health.version, "V21.20.5");
   for (const slot of [
     { date: D, time: "19:00", mode: "capacity", capacity: 4 },
     { date: D, time: "20:00", mode: "capacity", capacity: 4 },

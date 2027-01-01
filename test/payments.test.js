@@ -133,9 +133,9 @@ test("unidade: criptografia, assinatura, status e referência externa", () => {
   assert.deepEqual(parseExternalReference(buildExternalReference("site1", "pedido-1")), { siteId: "site1", orderId: "pedido-1" });
 });
 
-test("health V21.20.4, site sem MP mantém fluxo manual e não cria pagamento", async () => {
+test("health V21.20.5, site sem MP mantém fluxo manual e não cria pagamento", async () => {
   const health = await (await fetch(`${base}/api/health`)).json();
-  assert.equal(health.version, "V21.20.4");
+  assert.equal(health.version, "V21.20.5");
   assert.equal(health.payments.enabled, true);
   assert.equal(health.integrations.payment, "mercadopago-per-site");
   const options = await (await fetch(`${base}/api/public/payment-options?siteId=site2`)).json();
@@ -231,7 +231,7 @@ test("cartão via Checkout Pro confirma pelo mesmo webhook", async () => {
   assert.equal(created.status, 201);
   const pay = await createPayment(created.data.id, "site1", "card");
   assert.equal(pay.status, 201);
-  assert.match(pay.data.checkoutUrl, /^https:\/\/mp\.test\/checkout\//);
+  assert.match(pay.data.checkoutUrl, /^https:\/\/mp\.test\/sandbox\//, 'conta de teste vai ao sandbox (V21.20.5)');
   const preference = mpRequests.filter(x => x.url === "/checkout/preferences").at(-1);
   assert.equal(preference.body.items[0].unit_price, 49.9);
   const paymentId = String(++mpNextId);

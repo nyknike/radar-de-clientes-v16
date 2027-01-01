@@ -23,7 +23,7 @@
 //   executado: é só JSON validado, sem eval e sem HTML.
 import crypto from "node:crypto";
 
-export const RADAR_VERSION = "V21.20.4";
+export const RADAR_VERSION = "V21.20.5";
 export const BACKUP_FORMAT = "radar-backup";
 export const BACKUP_ENCRYPTED_FORMAT = "radar-backup-encrypted";
 export const BACKUP_FORMAT_VERSION = 1;
@@ -42,7 +42,11 @@ export const EXPORT_STALE_MS = 7 * 24 * 60 * 60 * 1000;
 export function snapshotHealth(meta, now = Date.now()) {
   const ageMs = (value) => {
     const time = typeof value === "string" ? Date.parse(value) : NaN;
-    return Number.isFinite(time) ? Math.max(0, now - time) : null;
+    if (!Number.isFinite(time)) return null;
+    // V21.20.5: data futura além da tolerância (relógio/meta restaurada)
+    // é inválida/atrasada — não suprime catch-up nem alerta.
+    if (time > now + 5 * 60 * 1000) return null;
+    return Math.max(0, now - time);
   };
   const snapshotAge = ageMs(meta?.lastSnapshotAt);
   const exportAge = ageMs(meta?.lastExportAt);
@@ -158,6 +162,18 @@ export function validateStateShape(state) {
     if (!user.id || !user.username || !ROLES.includes(user.role)
       || typeof user.passwordHash !== "string" || !user.passwordHash.startsWith("scrypt$")) {
       throw new BackupError("O backup contém um usuário inválido e foi recusado.", "backup_invalid");
+    }
+    // V21.20.5: mesmos limites de scrypt da verificação de login — backup
+    // com parâmetros forjados (p/N absurdos) é recusado na importação.
+    const [, n, r, p, saltB64, hashB64] = user.passwordHash.split("$");
+    const saltLen = saltB64 ? Buffer.from(saltB64, "base64").length : 0;
+    const hashLen = hashB64 ? Buffer.from(hashB64, "base64").length : 0;
+    const N = Number(n), R = Number(r), P = Number(p);
+    if (!(Number.isInteger(N) && N >= 1024 && N <= 65536 && (N & (N - 1)) === 0
+      && Number.isInteger(R) && R >= 1 && R <= 16
+      && Number.isInteger(P) && P >= 1 && P <= 8 && N * R * P <= 1048576
+      && saltLen >= 8 && saltLen <= 64 && hashLen >= 16 && hashLen <= 128)) {
+      throw new BackupError("O backup contém um usuário com parâmetros de senha fora do aceito e foi recusado.", "backup_invalid");
     }
     if (user.recoveryCodes !== undefined) {
       if (!Array.isArray(user.recoveryCodes) || user.recoveryCodes.length > 50

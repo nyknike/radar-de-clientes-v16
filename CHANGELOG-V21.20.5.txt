@@ -1,0 +1,29 @@
+V21.20.5 — CORREÇÕES DE VALIDAÇÃO
+==================================
+
+- Estáticos por allowlist (index/admin/app/admin.js/style/logo);
+  código, lib/, test/, SQL, docs e package.json respondem 404.
+- CORS de reservas (disponibilidade GET, criar, cancelar, remarcar).
+- Fuso America/Sao_Paulo nas reservas (RADAR_TIMEZONE) e data
+  inexistente recusada na validação.
+- trust proxy 1 hop (RADAR_TRUST_PROXY=0 desliga), intake por
+  site+IP, throttle de login pelo IP real.
+- Mercado Pago: pendente vencido não reaproveitado, idempotência
+  determinística site+pedido+método, sandbox em ambiente de teste.
+- Domínios: registrado persistido antes do DNS, retomada direto ao
+  DNS, teto rígido US$ 25, moeda != USD aborta antes de registrar.
+- Restore: recusado sem dono ativo nem legado ligado; prévia avisa
+  relacionais fora do backup, credenciais no tempo e divergência
+  estado × tabela. lastExportAt só após envio+persistência.
+  Limites scrypt no login/importação; data futura = atrasada.
+- Pedido: divergência de clientRequestId = 409; cancelado orienta
+  novo pedido; carrinho gera novo id; "1.200" = 1200 nos dois lados.
+- Autosave só confirma após o servidor; CSV 1 coluna; dedupe de
+  leads sem contato de um lado sem fundir homônimos distintos.
+- /api/state recortado por permissão/siteIds; health público sem
+  detalhe de leads.
+- Teste de catch-up limpa SUPABASE_* e usa faixa de portas sem
+  sobreposição com backup-security.
+- Versão V21.20.5 nos arquivos principais; design e style.css
+  intactos; sem SQL novo; preços intocados.
+- Testes novos em test/validacao-v21205.test.js (14 testes).
